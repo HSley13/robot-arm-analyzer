@@ -62,11 +62,20 @@ constexpr double kMaxRollAccel = 20.0;     // rad/s^2
 constexpr double kMaxHandRoll = kPi / 2.0; // rad, palm straight up or down
 constexpr double kArrived = 1e-3;          // rad or m left to go
 // A planned move holding an object never takes a joint into the gauges'
-// red zone (90 % of its limit), counting the loads of moving it.
+// red zone (90 % of its limit), counting the loads of moving it - and
+// goes as fast as that, and the top speeds and accelerations, allow.
 constexpr double kMoveLoadLimit = 0.9;
-// How much longer than its usual time a held move may take to stay under
-// kMoveLoadLimit - moving slower lowers the inertial loads.
-constexpr double kMoveSlowDowns[] = {1.0, 1.5, 2.0, 3.0};
+
+MotionLimits motionLimits() {
+  MotionLimits limits;
+  limits.body_speed = {kMaxYawSpeed, kMaxLiftSpeed, kMaxBendSpeed};
+  limits.body_acceleration = {kMaxYawAccel, kMaxLiftAccel, kMaxBendAccel};
+  limits.joint_speed = kMaxJointSpeed;
+  limits.joint_acceleration = kMaxJointAccel;
+  limits.roll_speed = kMaxRollSpeed;
+  limits.roll_acceleration = kMaxRollAccel;
+  return limits;
+}
 
 double wrap(double angle) {
   while (angle > kPi) {
@@ -1264,25 +1273,29 @@ double TaskController::stepDuration(const BodyPose &from, const BodyPose &to) co
   return std::clamp(seconds + 0.5, 0.7, 3.25);
 }
 
-double TaskController::heldMoveDuration(const BodyPose &from, const BodyPose &to, double mass, QString &reason) const {
-  const double usual = stepDuration(from, to);
-  MoveLoads loads;
-  for (const double slow_down : kMoveSlowDowns) {
-    loads = check_move_loads(_arm->config(), _geometry, from, to, usual * slow_down, mass, _geometry.shoulder_lateral);
-    if (loads.peak_load_ratio <= kMoveLoadLimit) {
-      return usual * slow_down;
-    }
+std::optional<PathTiming> TaskController::heldMoveTiming(const BodyPose &from, const BodyPose &to, double mass,
+                                                          QString &reason) const {
+  const TimedMove move = time_optimal_move(_arm->config(), _geometry, from, to, mass, _geometry.shoulder_lateral,
+                                           motionLimits(), kMoveLoadLimit);
+  if (move.ok) {
+    return move.timing;
   }
-  const std::string &name = _arm->config().joints[loads.worst_joint].name;
+  const std::string &name = _arm->config().joints[move.loads.worst_joint].name;
   reason = QStringLiteral("%1 would need %2 N·m on the way (limit %3), even moving slowly")
                .arg(name.empty() ? QStringLiteral("a joint") : QString::fromStdString(name))
-               .arg(loads.worst_torque, 0, 'f', 0)
-               .arg(_arm->config().joints[loads.worst_joint].torque_limit, 0, 'f', 0);
-  return -1.0;
+               .arg(move.loads.worst_torque, 0, 'f', 0)
+               .arg(_arm->config().joints[move.loads.worst_joint].torque_limit, 0, 'f', 0);
+  return std::nullopt;
 }
 
 void TaskController::queue(const BodyPose &target, double duration, std::function<void()> on_arrive) {
-  _steps.push_back({target, duration, std::move(on_arrive)});
+  _steps.push_back({target, duration, std::move(on_arrive), std::nullopt});
+  startTicker();
+  emit stateChanged();
+}
+
+void TaskController::queue(const BodyPose &target, const PathTiming &timing, std::function<void()> on_arrive) {
+  _steps.push_back({target, timing.duration(), std::move(on_arrive), timing});
   startTicker();
   emit stateChanged();
 }
@@ -1339,12 +1352,12 @@ bool TaskController::pickUp(int id) {
   const BodyPose carry = carryPose(option, lifted);
 
   // The moves made holding it: loaded all the way along, not just at the
-  // ends - slowed down if that keeps them out of the red, refused if not.
+  // ends - as fast as that stays out of the red, refused if nothing does.
   QString move_reason;
-  const double lift_seconds = heldMoveDuration(grasp.pose, lifted.pose, object->mass, move_reason);
-  const double carry_seconds =
-      lift_seconds > 0.0 ? heldMoveDuration(lifted.pose, carry, object->mass, move_reason) : -1.0;
-  if (lift_seconds < 0.0 || carry_seconds < 0.0) {
+  const std::optional<PathTiming> lift_timing = heldMoveTiming(grasp.pose, lifted.pose, object->mass, move_reason);
+  const std::optional<PathTiming> carry_timing =
+      lift_timing ? heldMoveTiming(lifted.pose, carry, object->mass, move_reason) : std::nullopt;
+  if (!lift_timing || !carry_timing) {
     setStatus(QStringLiteral("Can't pick up the %1: %2").arg(object->type, move_reason));
     return false;
   }
@@ -1377,8 +1390,8 @@ bool TaskController::pickUp(int id) {
     _arm->setGripperOpen(false);
     emit objectsChanged();
   });
-  queue(lifted.pose, lift_seconds);
-  queue(carry, carry_seconds, [this, type, mass]() {
+  queue(lifted.pose, *lift_timing);
+  queue(carry, *carry_timing, [this, type, mass]() {
     setStatus(QStringLiteral("Holding the %1 (%2)").arg(type, massText(mass)));
   });
   return true;
@@ -1427,10 +1440,10 @@ bool TaskController::putDown(double x, double z) {
   // Still holding it on the way above the spot and down onto it.
   const BodyPose start = currentPose();
   QString move_reason;
-  const double above_seconds = heldMoveDuration(start, above.pose, object->mass, move_reason);
-  const double lower_seconds =
-      above_seconds > 0.0 ? heldMoveDuration(above.pose, place.pose, object->mass, move_reason) : -1.0;
-  if (above_seconds < 0.0 || lower_seconds < 0.0) {
+  const std::optional<PathTiming> above_timing = heldMoveTiming(start, above.pose, object->mass, move_reason);
+  const std::optional<PathTiming> lower_timing =
+      above_timing ? heldMoveTiming(above.pose, place.pose, object->mass, move_reason) : std::nullopt;
+  if (!above_timing || !lower_timing) {
     setStatus(QStringLiteral("Can't put the %1 there: %2").arg(object->type, move_reason));
     return false;
   }
@@ -1441,8 +1454,8 @@ bool TaskController::putDown(double x, double z) {
   const QString type = object->type;
   setStatus(QStringLiteral("Putting the %1 down...").arg(type));
 
-  queue(above.pose, above_seconds);
-  queue(place.pose, lower_seconds, [this, id, base]() {
+  queue(above.pose, *above_timing);
+  queue(place.pose, *lower_timing, [this, id, base]() {
     // Let go: the object now stands where the hand put it.
     if (SceneObject *placed = findObject(id)) {
       placed->base = base;
@@ -1508,12 +1521,23 @@ void TaskController::runSteps(double seconds) {
     seconds -= std::max(used, 1e-12);
 
     // Minimum-jerk easing: starts and stops gently, like a real joint -
-    // speed and acceleration both start and end at zero.
+    // speed and acceleration both start and end at zero. A held move
+    // follows its time-optimal timing instead: as fast as its loads allow.
     const double u = step.duration > 0.0 ? std::clamp(_stepElapsed / step.duration, 0.0, 1.0) : 1.0;
-    const Easing easing = minimum_jerk(u);
-    const double s = easing.s;
-    const double rate = step.duration > 0.0 ? easing.ds / step.duration : 0.0;
-    const double accel = step.duration > 0.0 ? easing.dds / (step.duration * step.duration) : 0.0;
+    double s = 0.0;
+    double rate = 0.0;
+    double accel = 0.0;
+    if (step.timing) {
+      const PathState state = sample(*step.timing, _stepElapsed);
+      s = u >= 1.0 ? 1.0 : state.s;
+      rate = state.ds;
+      accel = state.dds;
+    } else {
+      const Easing easing = minimum_jerk(u);
+      s = easing.s;
+      rate = step.duration > 0.0 ? easing.ds / step.duration : 0.0;
+      accel = step.duration > 0.0 ? easing.dds / (step.duration * step.duration) : 0.0;
+    }
 
     BodyPose pose;
     pose.yaw = _stepStart.yaw + s * wrap(step.target.yaw - _stepStart.yaw);

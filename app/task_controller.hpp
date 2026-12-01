@@ -2,6 +2,7 @@
 
 #include <deque>
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include <QObject>
@@ -336,6 +337,9 @@ private:
     BodyPose target;
     double duration = 1.0;
     std::function<void()> on_arrive;
+    // Played along this time-optimal timing (held moves) instead of the
+    // minimum-jerk profile; `duration` is its duration().
+    std::optional<PathTiming> timing;
   };
 
   // One hand's live target, for which arm steers the body (reachLeft):
@@ -396,11 +400,13 @@ private:
   // approaches from and retreats to, so it never sweeps through the object.
   BodyPose sideOffPose(BodyPose pose, const Eigen::Vector3d &grip_point, double palmar_offset, double clearance) const;
   double stepDuration(const BodyPose &from, const BodyPose &to) const;
-  // How long a move holding `mass` should take: stepDuration, or longer if
-  // that's what keeps every joint under kMoveLoadLimit all the way along
-  // (check_move_loads). Negative if even the slowest allowed is too much,
-  // with `reason` naming the joint.
-  double heldMoveDuration(const BodyPose &from, const BodyPose &to, double mass, QString &reason) const;
+  // The fastest timing of a move holding `mass` that keeps every joint
+  // under kMoveLoadLimit all the way along, and every degree of freedom
+  // within its top speed and acceleration (time_optimal_move). Empty if no
+  // timing can - a pose on the way is too heavy to hold at all - with
+  // `reason` naming the joint.
+  std::optional<PathTiming> heldMoveTiming(const BodyPose &from, const BodyPose &to, double mass,
+                                           QString &reason) const;
   void applyPose(const BodyPose &pose);
   bool reachToward(const Eigen::Vector3d &point, const double *hand_angle);
   // The arm's end-effector point in the world, for the current pose.
@@ -456,6 +462,7 @@ private:
   bool reachWithArmOnly(const Eigen::Vector3d &point, const double *hand_angle);
   void setStatus(const QString &status);
   void queue(const BodyPose &target, double duration, std::function<void()> on_arrive = {});
+  void queue(const BodyPose &target, const PathTiming &timing, std::function<void()> on_arrive = {});
 
   ArmController *_arm;
   HandController *_hand;
