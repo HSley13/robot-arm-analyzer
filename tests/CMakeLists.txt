@@ -143,3 +143,8 @@ if(Python3_Interpreter_FOUND)
            COMMAND ${Python3_EXECUTABLE} -B -m unittest
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/tools/webcam_teleop)
 endif()
+
+add_executable(time_optimal_tests time_optimal_test.cpp)
+target_link_libraries(time_optimal_tests PRIVATE robotarm_core gtest_main)
+
+add_test(NAME time_optimal_tests COMMAND time_optimal_tests)

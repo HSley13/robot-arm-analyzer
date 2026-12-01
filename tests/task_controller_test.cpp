@@ -352,6 +352,43 @@ TEST(TaskController, AHeavyPickUpAndPutDownNeverGoIntoTheRed) {
   }
 }
 
+TEST(TaskController, AHeavyLiftGoesAsFastAsTheJointsAllow) {
+  // The held moves are timed time-optimally: a heavy lift doesn't crawl
+  // with room to spare, it pushes the most loaded joint right up to the
+  // red line - and no further - while a light one is limited only by how
+  // fast the body and arm may move, and takes less time.
+  auto lift = [](double mass, double &peak) {
+    Rig rig;
+    rig.arm.setDynamicMode(true);
+    const int id = rig.task.addObject("kettlebell", mass, 0.55, 0.30);
+    EXPECT_TRUE(rig.task.pickUp(id)) << rig.task.status().toStdString();
+    // Up to the grasp (unloaded), then time the held moves.
+    int frame = 0;
+    for (; frame < 60 * 30 && rig.task.heldId() != id; frame++) {
+      rig.task.advance(1.0 / 240.0);
+    }
+    peak = 0.0;
+    int held_frames = 0;
+    for (; frame < 60 * 60 && rig.task.busy(); frame++, held_frames++) {
+      rig.task.advance(1.0 / 240.0);
+      const QVariantList torques = rig.arm.jointTorques();
+      const QVariantList limits = rig.arm.jointTorqueLimits();
+      for (int i = 0; i < torques.size(); i++) {
+        peak = std::max(peak, std::abs(torques[i].toDouble()) / limits[i].toDouble());
+      }
+    }
+    return held_frames / 240.0;
+  };
+  double light_peak = 0.0;
+  double heavy_peak = 0.0;
+  const double light_seconds = lift(1.0, light_peak);
+  const double heavy_seconds = lift(9.0, heavy_peak);
+  EXPECT_LT(light_peak, 0.5);
+  EXPECT_GT(heavy_peak, 0.88);
+  EXPECT_LE(heavy_peak, 0.9 + 0.005);
+  EXPECT_LT(light_seconds, heavy_seconds);
+}
+
 TEST(TaskController, TouchingTheBodyCancelsTheReach) {
   Rig rig;
   ASSERT_TRUE(rig.task.reachTo(0.35, 0.30, 0.55));

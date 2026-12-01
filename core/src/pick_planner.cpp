@@ -147,51 +147,214 @@ BaseMotion shoulder_motion(const BodyGeometry &body, double hip_bend, const Body
   return base;
 }
 
+namespace {
+
+// A move along the straight line from `from` to `to`, every degree of
+// freedom together - its arm's torques at any point s (0..1) of the way,
+// going sdot and sddot along it.
+class StraightMove {
+public:
+  StraightMove(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from, const BodyPose &to,
+               double payload_mass, double shoulder_lateral, bool mirrored)
+      : _arm(to_arm_model(config)), _links(to_link_inertials(config)), _body(body), _mass(payload_mass),
+        _lateral(shoulder_lateral), _mirrored(mirrored), _bend(from.hip_bend),
+        _body_change{wrap_angle(to.yaw - from.yaw), to.hip_height - from.hip_height, to.hip_bend - from.hip_bend},
+        _roll_change(to.hand_roll - from.hand_roll) {
+    const size_t n = config.joints.size();
+    _start.assign(n, 0.0);
+    _change.assign(n, 0.0);
+    for (size_t i = 0; i < n; i++) {
+      _start[i] = i < from.arm.size() ? from.arm[i] : 0.0;
+      _change[i] = (i < from.arm.size() && i < to.arm.size()) ? to.arm[i] - from.arm[i] : 0.0;
+    }
+  }
+
+  const BodyRates &body_change() const { return _body_change; }
+  const std::vector<double> &arm_change() const { return _change; }
+  double roll_change() const { return _roll_change; }
+
+  Eigen::VectorXd torques(double s, double ds, double dds) const {
+    const size_t n = _start.size();
+    std::vector<double> q(n), q_dot(n), q_ddot(n);
+    for (size_t i = 0; i < n; i++) {
+      q[i] = _start[i] + s * _change[i];
+      q_dot[i] = ds * _change[i];
+      q_ddot[i] = dds * _change[i];
+    }
+    const double bend = _bend + s * _body_change.hip_bend;
+    const BodyRates velocity{ds * _body_change.yaw, ds * _body_change.hip_height, ds * _body_change.hip_bend};
+    const BodyRates acceleration{dds * _body_change.yaw, dds * _body_change.hip_height,
+                                 dds * _body_change.hip_bend};
+    const BaseMotion base = shoulder_motion(_body, bend, velocity, acceleration, _lateral, _mirrored);
+    // Gravity in the arm's frame: the world's turned by the lean (as
+    // ArmController::gravity()).
+    const Eigen::Vector3d gravity(9.81 * std::sin(bend), -9.81 * std::cos(bend), 0.0);
+    return inverse_dynamics(_arm, q, q_dot, q_ddot, _links, _mass, gravity, base);
+  }
+
+private:
+  ArmModel _arm;
+  std::vector<LinkInertial> _links;
+  BodyGeometry _body;
+  double _mass;
+  double _lateral;
+  bool _mirrored;
+  double _bend;
+  BodyRates _body_change;
+  double _roll_change;
+  std::vector<double> _start;
+  std::vector<double> _change;
+};
+
+// Keeps the worst |torque| / limit seen in `loads`.
+void note_loads(const ArmConfig &config, const Eigen::VectorXd &tau, double t, MoveLoads &loads) {
+  for (size_t i = 0; i < config.joints.size(); i++) {
+    const double limit = config.joints[i].torque_limit;
+    const double torque = std::abs(tau(static_cast<Eigen::Index>(i)));
+    if (limit > 0.0 && torque / limit > loads.peak_load_ratio) {
+      loads.peak_load_ratio = torque / limit;
+      loads.worst_joint = i;
+      loads.worst_torque = torque;
+      loads.worst_time = t;
+    }
+  }
+}
+
+// The tightest of a set of per-degree-of-freedom limits along a path that
+// moves each one by `change` per unit of s: the largest |sdot| (or
+// |sddot|) that keeps every one of them within its own.
+void tighten(double change, double limit, double &path_limit) {
+  if (std::abs(change) > 1e-12) {
+    path_limit = std::min(path_limit, limit / std::abs(change));
+  }
+}
+
+} // namespace
+
 MoveLoads check_move_loads(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from,
                            const BodyPose &to, double duration, double payload_mass, double shoulder_lateral,
                            bool mirrored, int samples) {
-  const ArmModel arm = to_arm_model(config);
-  const std::vector<LinkInertial> links = to_link_inertials(config);
-  const size_t n = config.joints.size();
-  const double yaw_change = wrap_angle(to.yaw - from.yaw);
-  const double lift_change = to.hip_height - from.hip_height;
-  const double bend_change = to.hip_bend - from.hip_bend;
-
+  const StraightMove move(config, body, from, to, payload_mass, shoulder_lateral, mirrored);
   MoveLoads loads;
   for (int k = 0; k <= samples; k++) {
     const double t = duration * static_cast<double>(k) / static_cast<double>(samples);
     const Easing easing = minimum_jerk(duration > 0.0 ? t / duration : 1.0);
     const double rate = duration > 0.0 ? easing.ds / duration : 0.0;
     const double accel = duration > 0.0 ? easing.dds / (duration * duration) : 0.0;
-
-    std::vector<double> q(n), q_dot(n), q_ddot(n);
-    for (size_t i = 0; i < n; i++) {
-      const double change = (i < from.arm.size() && i < to.arm.size()) ? to.arm[i] - from.arm[i] : 0.0;
-      q[i] = (i < from.arm.size() ? from.arm[i] : 0.0) + easing.s * change;
-      q_dot[i] = rate * change;
-      q_ddot[i] = accel * change;
-    }
-    const double bend = from.hip_bend + easing.s * bend_change;
-    const BodyRates velocity{rate * yaw_change, rate * lift_change, rate * bend_change};
-    const BodyRates acceleration{accel * yaw_change, accel * lift_change, accel * bend_change};
-    const BaseMotion base = shoulder_motion(body, bend, velocity, acceleration, shoulder_lateral, mirrored);
-    // Gravity in the arm's frame: the world's turned by the lean (as
-    // ArmController::gravity()).
-    const Eigen::Vector3d gravity(9.81 * std::sin(bend), -9.81 * std::cos(bend), 0.0);
-
-    const Eigen::VectorXd tau = inverse_dynamics(arm, q, q_dot, q_ddot, links, payload_mass, gravity, base);
-    for (size_t i = 0; i < n; i++) {
-      const double limit = config.joints[i].torque_limit;
-      const double torque = std::abs(tau(static_cast<Eigen::Index>(i)));
-      if (limit > 0.0 && torque / limit > loads.peak_load_ratio) {
-        loads.peak_load_ratio = torque / limit;
-        loads.worst_joint = i;
-        loads.worst_torque = torque;
-        loads.worst_time = t;
-      }
-    }
+    note_loads(config, move.torques(easing.s, rate, accel), t, loads);
   }
   return loads;
+}
+
+MoveLoads check_move_loads(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from,
+                           const BodyPose &to, const PathTiming &timing, double payload_mass,
+                           double shoulder_lateral, bool mirrored, int samples) {
+  const StraightMove move(config, body, from, to, payload_mass, shoulder_lateral, mirrored);
+  MoveLoads loads;
+  for (int k = 0; k <= samples; k++) {
+    const double t = timing.duration() * static_cast<double>(k) / static_cast<double>(samples);
+    const PathState state = sample(timing, t);
+    note_loads(config, move.torques(state.s, state.ds, state.dds), t, loads);
+  }
+  return loads;
+}
+
+TimedMove time_optimal_move(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from,
+                            const BodyPose &to, double payload_mass, double shoulder_lateral,
+                            const MotionLimits &limits, double load_limit, bool mirrored, int segments) {
+  const StraightMove move(config, body, from, to, payload_mass, shoulder_lateral, mirrored);
+  const size_t n = config.joints.size();
+
+  // The line moves every degree of freedom in proportion, so each one's
+  // speed and acceleration limit is a limit on sdot and sddot - the
+  // tightest of them is the only one that matters.
+  constexpr double kNone = std::numeric_limits<double>::infinity();
+  double max_ds = kNone;
+  double max_dds = kNone;
+  tighten(move.body_change().yaw, limits.body_speed.yaw, max_ds);
+  tighten(move.body_change().hip_height, limits.body_speed.hip_height, max_ds);
+  tighten(move.body_change().hip_bend, limits.body_speed.hip_bend, max_ds);
+  tighten(move.roll_change(), limits.roll_speed, max_ds);
+  tighten(move.body_change().yaw, limits.body_acceleration.yaw, max_dds);
+  tighten(move.body_change().hip_height, limits.body_acceleration.hip_height, max_dds);
+  tighten(move.body_change().hip_bend, limits.body_acceleration.hip_bend, max_dds);
+  tighten(move.roll_change(), limits.roll_acceleration, max_dds);
+  for (const double change : move.arm_change()) {
+    tighten(change, limits.joint_speed, max_ds);
+    tighten(change, limits.joint_acceleration, max_dds);
+  }
+
+  TimedMove result;
+  if (!std::isfinite(max_ds)) {
+    // Nothing moves: done before it starts.
+    result.ok = true;
+    result.timing.ok = true;
+    result.timing.s = {0.0, 1.0};
+    result.timing.x = {0.0, 0.0};
+    result.timing.u = {0.0};
+    result.timing.times = {0.0, 0.0};
+    return result;
+  }
+
+  std::vector<double> grid;
+  std::vector<PathConstraints> constraints;
+  std::vector<Eigen::VectorXd> a_rows, b_rows, c_rows;
+  MoveLoads at_rest; // the worst joint holding still anywhere on the way
+  for (int k = 0; k <= segments; k++) {
+    const double s = static_cast<double>(k) / static_cast<double>(segments);
+    const Eigen::VectorXd c = move.torques(s, 0.0, 0.0);
+    const Eigen::VectorXd a = move.torques(s, 0.0, 1.0) - c;
+    const Eigen::VectorXd b = move.torques(s, 1.0, 0.0) - c;
+    note_loads(config, c, s, at_rest);
+    a_rows.push_back(a);
+    b_rows.push_back(b);
+    c_rows.push_back(c);
+
+    PathConstraints rows;
+    const Eigen::Index count = static_cast<Eigen::Index>(n) + 2;
+    rows.a = Eigen::VectorXd::Zero(count);
+    rows.b = Eigen::VectorXd::Zero(count);
+    rows.c = Eigen::VectorXd::Zero(count);
+    rows.lower = Eigen::VectorXd::Constant(count, -kNone);
+    rows.upper = Eigen::VectorXd::Constant(count, kNone);
+    for (size_t i = 0; i < n; i++) {
+      const Eigen::Index j = static_cast<Eigen::Index>(i);
+      const double limit = config.joints[i].torque_limit;
+      rows.a(j) = a(j);
+      rows.b(j) = b(j);
+      rows.c(j) = c(j);
+      if (limit > 0.0) {
+        rows.lower(j) = -load_limit * limit;
+        rows.upper(j) = load_limit * limit;
+      }
+    }
+    rows.b(count - 2) = 1.0; // sdot^2 <= max_ds^2
+    rows.upper(count - 2) = max_ds * max_ds;
+    rows.a(count - 1) = 1.0; // |sddot| <= max_dds
+    rows.lower(count - 1) = -max_dds;
+    rows.upper(count - 1) = max_dds;
+
+    grid.push_back(s);
+    constraints.push_back(rows);
+  }
+
+  result.timing = time_optimal_timing(grid, constraints);
+  result.ok = result.timing.ok;
+  if (!result.ok) {
+    result.loads = at_rest;
+    result.loads.worst_time = 0.0; // that was s along the way, not a time - there's no timing
+    return result;
+  }
+  // The loads along it come free: each segment's torques at its two ends,
+  // with the sddot it uses and the sdot^2 there.
+  const PathTiming &timing = result.timing;
+  for (size_t k = 0; k + 1 < grid.size(); k++) {
+    for (const size_t end : {k, k + 1}) {
+      note_loads(config, a_rows[end] * timing.u[k] + b_rows[end] * timing.x[end] + c_rows[end], timing.times[end],
+                 result.loads);
+    }
+  }
+  return result;
 }
 
 namespace {
