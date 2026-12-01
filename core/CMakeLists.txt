@@ -7,6 +7,7 @@ add_library(robotarm_core
     src/arm_config.cpp
     src/dynamics.cpp
     src/trajectory.cpp
+    src/time_optimal.cpp
     src/kinematic_tree.cpp
     src/recorded_trajectory.cpp
     src/payload_capacity.cpp
