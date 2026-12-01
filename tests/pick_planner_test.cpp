@@ -635,3 +635,143 @@ TEST(MoveLoads, MovingFasterLoadsTheJointsMore) {
   const double slow = robotarm::check_move_loads(config, BodyGeometry(), from, to, 3.0, 5.0, lateral).peak_load_ratio;
   EXPECT_GT(fast, slow + 0.05);
 }
+
+namespace {
+
+// The limits TaskController moves the body and arm with.
+robotarm::MotionLimits app_limits() {
+  robotarm::MotionLimits limits;
+  limits.body_speed = {1.8, 0.45, 1.2};
+  limits.body_acceleration = {6.0, 2.0, 5.0};
+  limits.joint_speed = 2.6;
+  limits.joint_acceleration = 10.0;
+  limits.roll_speed = 3.5;
+  limits.roll_acceleration = 20.0;
+  return limits;
+}
+
+// Lifting something from low in front up to chest height: crouched and
+// leaning forward to straighter and taller, the arm folding in.
+void lift_move(robotarm::BodyPose &from, robotarm::BodyPose &to) {
+  from.hip_height = 0.55;
+  from.hip_bend = 0.5;
+  from.arm = {-0.9, 0.3, 0.2};
+  to = from;
+  to.yaw = 0.4;
+  to.hip_height = 0.85;
+  to.hip_bend = 0.1;
+  to.arm = {-0.2, 1.1, -0.3};
+}
+
+} // namespace
+
+TEST(TimeOptimalMove, ALightMoveGoesAsFastAsTheSpeedLimitsAllow) {
+  // Only the shoulder turns, by 1 rad, holding nothing: no joint comes
+  // near 90 %, so the speed (2.6 rad/s) and acceleration (10 rad/s^2)
+  // limits set the time - a trapezoid: 0.26 s speeding up, 0.26 s
+  // slowing down, and 1 - 2*0.338 rad cruising at 2.6 in between.
+  const ArmConfig config = humanoid_arm();
+  robotarm::BodyPose from;
+  from.arm = {-0.5, 0.8, 0.0};
+  robotarm::BodyPose to = from;
+  to.arm = {0.5, 0.8, 0.0};
+  const robotarm::TimedMove move = robotarm::time_optimal_move(config, BodyGeometry(), from, to, 0.0,
+                                                               BodyGeometry().shoulder_lateral, app_limits(), 0.9);
+  ASSERT_TRUE(move.ok);
+  EXPECT_NEAR(move.timing.duration(), 0.52 + (1.0 - 0.676) / 2.6, 0.01);
+  EXPECT_LT(move.loads.peak_load_ratio, 0.9);
+}
+
+TEST(TimeOptimalMove, AHeavyMoveRidesTheLoadLimitButNeverPassesIt) {
+  // With 9 kg in the hand the joints, not the speed limits, set the pace:
+  // the timing pushes the worst joint right up to 90 % - checked here
+  // between its grid points, densely - and takes longer than moving empty.
+  const ArmConfig config = humanoid_arm();
+  robotarm::BodyPose from, to;
+  lift_move(from, to);
+  const double lateral = BodyGeometry().shoulder_lateral;
+  const robotarm::TimedMove empty =
+      robotarm::time_optimal_move(config, BodyGeometry(), from, to, 0.0, lateral, app_limits(), 0.9);
+  const robotarm::TimedMove heavy =
+      robotarm::time_optimal_move(config, BodyGeometry(), from, to, 9.0, lateral, app_limits(), 0.9);
+  ASSERT_TRUE(empty.ok);
+  ASSERT_TRUE(heavy.ok);
+  EXPECT_GT(heavy.timing.duration(), empty.timing.duration());
+
+  const robotarm::MoveLoads dense =
+      robotarm::check_move_loads(config, BodyGeometry(), from, to, heavy.timing, 9.0, lateral, false, 4000);
+  EXPECT_GT(dense.peak_load_ratio, 0.89); // it uses what it's allowed
+  EXPECT_LE(dense.peak_load_ratio, 0.9 + 1e-3);
+  EXPECT_NEAR(heavy.loads.peak_load_ratio, 0.9, 1e-6); // and says so
+}
+
+TEST(TimeOptimalMove, BeatsEverySafeMinimumJerkMove) {
+  // The shortest minimum-jerk move that keeps the same limits - 90 %
+  // torque, and the speed and acceleration limits at its peaks (1.875 and
+  // 5.77 times the average) - found by bisection, is slower: the optimal
+  // timing spends its whole time at one limit or another.
+  const ArmConfig config = humanoid_arm();
+  robotarm::BodyPose from, to;
+  lift_move(from, to);
+  const double lateral = BodyGeometry().shoulder_lateral;
+  const double mass = 9.0;
+  const robotarm::TimedMove optimal =
+      robotarm::time_optimal_move(config, BodyGeometry(), from, to, mass, lateral, app_limits(), 0.9);
+  ASSERT_TRUE(optimal.ok);
+
+  const robotarm::MotionLimits limits = app_limits();
+  auto safe = [&](double duration) {
+    const double speed = 1.875 / duration;
+    const double accel = 10.0 / std::sqrt(3.0) / (duration * duration);
+    for (size_t i = 0; i < 3; i++) {
+      const double change = std::abs(to.arm[i] - from.arm[i]);
+      if (change * speed > limits.joint_speed || change * accel > limits.joint_acceleration) {
+        return false;
+      }
+    }
+    const double moves[] = {to.yaw - from.yaw, to.hip_height - from.hip_height, to.hip_bend - from.hip_bend};
+    const double speeds[] = {limits.body_speed.yaw, limits.body_speed.hip_height, limits.body_speed.hip_bend};
+    const double accels[] = {limits.body_acceleration.yaw, limits.body_acceleration.hip_height,
+                             limits.body_acceleration.hip_bend};
+    for (size_t i = 0; i < 3; i++) {
+      if (std::abs(moves[i]) * speed > speeds[i] || std::abs(moves[i]) * accel > accels[i]) {
+        return false;
+      }
+    }
+    return robotarm::check_move_loads(config, BodyGeometry(), from, to, duration, mass, lateral, false, 200)
+               .peak_load_ratio <= 0.9;
+  };
+  double fast = 0.05;
+  double slow = 10.0;
+  ASSERT_TRUE(safe(slow));
+  for (int i = 0; i < 25; i++) {
+    const double mid = 0.5 * (fast + slow);
+    (safe(mid) ? slow : fast) = mid;
+  }
+  EXPECT_LT(optimal.timing.duration(), 0.95 * slow);
+}
+
+TEST(TimeOptimalMove, RefusesWhatNoTimingCanCarryAndSaysWhichJoint) {
+  // 20 kg held straight out: the elbow (76 N*m of its 45) is past its
+  // limit just holding it at the start - no speed, fast or slow, makes the
+  // move possible.
+  const ArmConfig config = humanoid_arm();
+  robotarm::BodyPose from;
+  from.arm = {0.0, 0.0, 0.0};
+  robotarm::BodyPose to = from;
+  to.arm = {0.3, 0.2, 0.0};
+  const robotarm::TimedMove move = robotarm::time_optimal_move(config, BodyGeometry(), from, to, 20.0,
+                                                               BodyGeometry().shoulder_lateral, app_limits(), 0.9);
+  EXPECT_FALSE(move.ok);
+  EXPECT_EQ(move.loads.worst_joint, 1u);
+  EXPECT_GT(move.loads.peak_load_ratio, 1.5);
+}
+
+TEST(TimeOptimalMove, StayingPutTakesNoTime) {
+  robotarm::BodyPose pose;
+  pose.arm = {-0.5, 1.0, 0.2};
+  const robotarm::TimedMove move = robotarm::time_optimal_move(humanoid_arm(), BodyGeometry(), pose, pose, 2.0,
+                                                               BodyGeometry().shoulder_lateral, app_limits(), 0.9);
+  EXPECT_TRUE(move.ok);
+  EXPECT_DOUBLE_EQ(move.timing.duration(), 0.0);
+}

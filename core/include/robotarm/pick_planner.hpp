@@ -7,6 +7,7 @@
 #include <Eigen/Dense>
 
 #include "robotarm/arm_config.hpp"
+#include "robotarm/time_optimal.hpp"
 
 namespace robotarm {
 
@@ -165,6 +166,54 @@ struct MoveLoads {
 MoveLoads check_move_loads(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from,
                            const BodyPose &to, double duration, double payload_mass, double shoulder_lateral,
                            bool mirrored = false, int samples = 48);
+
+// The same, for a move played with `timing` (time_optimal_move's) instead
+// of the minimum-jerk profile.
+MoveLoads check_move_loads(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from,
+                           const BodyPose &to, const PathTiming &timing, double payload_mass,
+                           double shoulder_lateral, bool mirrored = false, int samples = 400);
+
+// How fast each degree of freedom may go, and how hard it may speed up or
+// slow down: the body's (waist yaw rad/s, lift m/s, hip bend rad/s), every
+// arm joint's, and the hand's roll.
+struct MotionLimits {
+  BodyRates body_speed;
+  BodyRates body_acceleration;
+  double joint_speed = 0.0;
+  double joint_acceleration = 0.0;
+  double roll_speed = 0.0;
+  double roll_acceleration = 0.0;
+};
+
+// A move's fastest timing, or why there is none.
+struct TimedMove {
+  bool ok = false;
+  PathTiming timing; // s(t) from 0 (`from`) to 1 (`to`) - see time_optimal.hpp
+  // ok: the move's loads along that timing. !ok: the worst joint's load
+  // holding still somewhere on the way - what makes it impossible.
+  MoveLoads loads;
+};
+
+// The fastest way to make a move from `from` to `to` - every degree of
+// freedom, body and arm, along the same straight line between them, as
+// queued moves go - holding `payload_mass`, that never takes any arm joint
+// past `load_limit` of its torque limit, nor any degree of freedom past its
+// `limits`, at any instant.
+//
+// Time-optimal path parameterization (time_optimal_timing): along the
+// line, the full inverse dynamics - the arm's own motion, gravity turned
+// by the lean, what the moving body does to the shoulder - is exactly
+// A(s)*sddot + B(s)*sdot^2 + C(s) (accelerations enter linearly,
+// velocities as products), so three inverse-dynamics calls per grid point
+// give each joint's row: C at rest, A per unit sddot, B per unit sdot^2.
+// The result speeds up as hard as the most loaded joint allows and brakes
+// as late as it can - a light object moves at the speed limits, a heavy
+// one only as fast as the joints can carry it - instead of trying a few
+// fixed slow-downs of one profile.
+TimedMove time_optimal_move(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from,
+                            const BodyPose &to, double payload_mass, double shoulder_lateral,
+                            const MotionLimits &limits, double load_limit, bool mirrored = false,
+                            int segments = 100);
 
 // The most of any joint's torque limit a planned pose may use holding
 // still. The rest is headroom: for the loads of moving there (inertia,
