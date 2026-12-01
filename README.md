@@ -31,7 +31,7 @@ A humanoid robot on a mobile lift base, simulated in real time. You put objects 
 
 Click an object, choose *Pick up*, and the robot works out how to reach it. It turns its waist toward it, lowers the lift, leans at the hip, and solves the arm's joint angles with the hand kept upright. Among all the poses that work, it prefers the one that loads the joints least. Then it approaches, grasps, lifts, carries, and puts the object down wherever you click. If it can't, it says why, for example *"too heavy - Shoulder would need 112 N·m (plans keep it under 72, 80 % of its 90 limit)"*.
 
-It plans with a safety margin. Holding still, a planned pose uses at most 80 % of any joint's limit; the rest is headroom for moving and for what the model can't know exactly (the real object's weight, where it sits in the hand). Before it moves, every move it will make holding the object is checked **all the way along**, with the full dynamics: a heavy object swung through level is heaviest half-way, and moving it fast adds inertia. If a move would take a joint past 90 %, the robot does it slower (up to 3× its usual time). If even that isn't enough, it refuses before moving.
+It plans with a safety margin. Holding still, a planned pose uses at most 80 % of any joint's limit; the rest is headroom for moving and for what the model can't know exactly (the real object's weight, where it sits in the hand). Before it moves, every move it will make holding the object is checked **all the way along**, with the full dynamics: a heavy object swung through level is heaviest half-way, and moving it fast adds inertia. Each of those moves is **timed time-optimally**: as fast as it can go without any joint passing 90 % at any instant, or any part passing its top speed or acceleration. A light object moves at the speed limits; a heavy one speeds up and brakes only as hard as its most loaded joint allows. If a pose on the way is too heavy to hold at all, no timing works and it refuses before moving.
 
 ![Pick and place in four steps](image/03-pick-and-place.png)
 
@@ -175,7 +175,14 @@ A webcam judges depth poorly, so aiming the robot's hand within a few centimetre
 
 ### 7. Planning and acting
 
-A pick-up is a short plan of sub-goals: **approach → grasp → lift → carry**. A put-down is **move above → lower → release → retreat → home**. Each step is a target pose; the controller moves between them along a minimum-jerk profile (speed and acceleration start and end at zero), closes the hand or gripper at the right moment, and hands the object's mass to the physics as payload. Some steps are planned only when reached (the home pose is computed from wherever the arm actually ended up), which is a small form of replanning. The moves made holding the object are checked against the joints' limits over their whole path and timing, and slowed down when that keeps them safe.
+A pick-up is a short plan of sub-goals: **approach → grasp → lift → carry**. A put-down is **move above → lower → release → retreat → home**. Each step is a target pose; the controller moves between them along a minimum-jerk profile (speed and acceleration start and end at zero), closes the hand or gripper at the right moment, and hands the object's mass to the physics as payload. Some steps are planned only when reached (the home pose is computed from wherever the arm actually ended up), which is a small form of replanning. The moves made holding the object are timed time-optimally instead (below).
+
+**Time-optimal moves (TOPP).** Along a straight move between two poses, every joint's torque from the full dynamics (the arm's own motion, gravity turned by the lean, the moving body pushing on the shoulder) is exactly *A(s)·s̈ + B(s)·ṡ² + C(s)*, where *s* is how far along the move it is. Accelerations enter linearly and speeds as products, so three inverse-dynamics calls per point give A, B and C. With *x = ṡ²*, every limit (torque at 90 %, top speeds, top accelerations) becomes linear in *(s̈, x)*. The solver (`core/src/time_optimal.cpp`) is TOPP-RA (Pham & Pham, 2018):
+
+1. **Backward:** from "stopped at the end", it finds at each of 100 points the range of speeds from which the end can still be reached without breaking a limit. Each range is a two-variable linear program.
+2. **Forward:** from rest, it takes the hardest acceleration that keeps the next speed inside its range. That means speeding up as hard as allowed and braking as late as possible, which is what makes it the fastest.
+
+It replaced trying the usual minimum-jerk move at 1×, 1.5×, 2× and 3× its time. A test finds the shortest minimum-jerk move that keeps the same limits, by bisection, and the optimal timing beats it. The trade-off: the optimal timing switches acceleration abruptly (bang-bang), where minimum-jerk is smooth. Moves not holding anything stay minimum-jerk.
 
 ---
 
@@ -302,7 +309,7 @@ Only the commands are recorded, no camera images. `--record-dir DIR` records som
 | **MediaPipe · OpenCV** | webcam control: pose and hand tracking, camera and preview |
 | **Qt WebSockets** | the bridge that lets outside programs (the webcam control) drive the robot |
 | **nlohmann/json** | robot configs and network weights |
-| **GoogleTest · unittest** | 419 unit and integration tests (C++ and Python) |
+| **GoogleTest · unittest** | 431 unit and integration tests (C++ and Python) |
 | **CMake** | build (with `qt_add_qml_module`) |
 
 ---
@@ -335,7 +342,7 @@ Optional launch flags, mostly for reproducible scenes and screenshots:
 ctest --test-dir build
 ```
 
-419 tests (357 C++ in 25 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
+431 tests (369 C++ in 26 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
 
 ## Retraining the neural network
 
