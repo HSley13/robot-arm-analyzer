@@ -27,6 +27,8 @@ add_library(robotarm_app_core STATIC
     hand_controller.cpp
     task_controller.cpp
     session_recorder.cpp
+    telemetry_model.cpp
+    telemetry_model.hpp
     webcam_controller.cpp
     webcam_controller.hpp
     qml_singleton.hpp
@@ -52,6 +54,18 @@ if(TARGET Qt6::WebSockets)
 else()
   message(STATUS "Qt WebSockets not found - building without the sensor bridge (no webcam control)")
   set(ROBOTARM_HAS_SENSOR_BRIDGE OFF CACHE INTERNAL "Qt WebSockets found: build the sensor bridge")
+endif()
+
+# Telemetry over MQTT (--mqtt) needs Qt MQTT; without it the app builds
+# without the publisher. The messages themselves (telemetry_model) are
+# always built, and tested.
+find_package(Qt6 QUIET COMPONENTS Mqtt)
+if(TARGET Qt6::Mqtt)
+  target_sources(robotarm_app_core PRIVATE telemetry_publisher.cpp telemetry_publisher.hpp)
+  target_link_libraries(robotarm_app_core PUBLIC Qt6::Mqtt)
+  target_compile_definitions(robotarm_app_core PUBLIC ROBOTARM_HAS_MQTT)
+else()
+  message(STATUS "Qt MQTT not found - building without MQTT telemetry")
 endif()
 
 # ...and they're the QML module `Humanoid.Backend`: every class marked

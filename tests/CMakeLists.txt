@@ -154,3 +154,8 @@ target_link_libraries(work_cycle_tests PRIVATE robotarm_core gtest_main)
 target_compile_definitions(work_cycle_tests PRIVATE PROJECT_ROOT_DIR="${CMAKE_SOURCE_DIR}")
 
 add_test(NAME work_cycle_tests COMMAND work_cycle_tests)
+
+add_executable(telemetry_model_tests telemetry_model_test.cpp)
+target_link_libraries(telemetry_model_tests PRIVATE robotarm_app_core gtest_main)
+
+add_test(NAME telemetry_model_tests COMMAND telemetry_model_tests)

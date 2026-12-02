@@ -1,0 +1,230 @@
+<!doctype html>
+<!--
+  Live dashboard for the robot's MQTT telemetry (app/telemetry_model.hpp):
+  the cell's state and health, cycle count / time / parts per hour, every
+  joint's live load against its rating with the last cycle's peak and RMS,
+  and the alarm log. Subscribes over MQTT-over-WebSockets.
+
+  Open the file in a browser; by default it connects to ws://localhost:9001
+  and the topic root factory/cell1/robot1. Override either:
+    index.html?broker=ws://192.168.1.20:9001&root=factory/cell2/robot1
+  See tools/dashboard/mosquitto.conf for a matching local broker.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cell Monitor</title>
+<style>
+  :root {
+    --bg: #0b0d1a; --card: #151827; --edge: #262a40; --text: #e8eaf2; --muted: #8a90a8;
+    --ok: #2ecc71; --warn: #ffbf00; --fault: #ff4d4f; --idle: #4a4f66; --accent: #4fc3f7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 40px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0; font-weight: 650; }
+  .sub { color: var(--muted); font-size: 12px; }
+  .spacer { flex: 1; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+    background: var(--card); border: 1px solid var(--edge); font-size: 12px; font-weight: 600; letter-spacing: .04em;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--idle); }
+  .grid { display: grid; gap: 12px; }
+  .kpis { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin-bottom: 12px; }
+  .card { background: var(--card); border: 1px solid var(--edge); border-radius: 14px; padding: 14px 16px; }
+  .kpi .label { color: var(--muted); font-size: 12px; }
+  .kpi .value { font-size: 26px; font-weight: 650; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .kpi .note { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  h2 { font-size: 14px; margin: 0 0 12px; font-weight: 650; }
+  .joint { margin-bottom: 16px; }
+  .joint:last-child { margin-bottom: 0; }
+  .joint-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-variant-numeric: tabular-nums; }
+  .joint-head .name { font-weight: 600; }
+  .joint-head .nums { color: var(--muted); font-size: 12px; }
+  .bar { position: relative; height: 14px; border-radius: 7px; background: #1e2235; overflow: hidden; }
+  .fill { position: absolute; inset: 0 auto 0 0; width: 0; border-radius: 7px; background: var(--ok); transition: width .1s linear; }
+  .tick { position: absolute; top: 0; bottom: 0; width: 2px; background: rgba(255,255,255,.28); }
+  .peak { position: absolute; top: -2px; bottom: -2px; width: 3px; background: var(--text); border-radius: 2px; display: none; }
+  .scale { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin-top: 4px; }
+  .legend { color: var(--muted); font-size: 12px; margin-top: 12px; }
+  .cols { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  @media (max-width: 760px) { .cols { grid-template-columns: 1fr; } }
+  #alarms { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow-y: auto; }
+  #alarms li { padding: 8px 0; border-bottom: 1px solid var(--edge); font-size: 13px; }
+  #alarms li:last-child { border-bottom: 0; }
+  #alarms time { color: var(--muted); font-size: 11px; margin-right: 6px; font-variant-numeric: tabular-nums; }
+  .lvl { font-weight: 700; font-size: 11px; margin-right: 6px; }
+  .empty { color: var(--muted); font-size: 13px; }
+  code { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1 id="cell">Cell monitor</h1>
+      <div class="sub" id="machine">Waiting for the robot…</div>
+    </div>
+    <div class="spacer"></div>
+    <span class="pill"><span class="dot" id="state-dot"></span><span id="state">—</span></span>
+    <span class="pill"><span class="dot" id="health-dot"></span><span id="health">—</span></span>
+    <span class="pill" title="Connection to the MQTT broker"><span class="dot" id="link-dot"></span><span id="link">connecting</span></span>
+  </header>
+
+  <section class="grid kpis">
+    <div class="card kpi"><div class="label">Cycles</div><div class="value" id="count">0</div><div class="note" id="count-note">since start</div></div>
+    <div class="card kpi"><div class="label">Last cycle</div><div class="value" id="cycle">—</div><div class="note" id="takt">takt —</div></div>
+    <div class="card kpi"><div class="label">Throughput</div><div class="value" id="pph">—</div><div class="note">parts / hour</div></div>
+    <div class="card kpi"><div class="label">Payload</div><div class="value" id="payload">—</div><div class="note" id="mode">—</div></div>
+  </section>
+
+  <section class="grid cols">
+    <div class="card">
+      <h2>Joint load (live, % of rated torque)</h2>
+      <div id="joints"><p class="empty">No readings yet.</p></div>
+      <div class="legend">Ticks at 60 % (warning) and 90 % (fault). The white mark is the last cycle's peak.</div>
+    </div>
+    <div class="card">
+      <h2>Alarms</h2>
+      <ul id="alarms"><li class="empty">None.</li></ul>
+    </div>
+  </section>
+</main>
+
+<script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
+<script>
+  const params = new URLSearchParams(location.search);
+  const broker = params.get("broker") || "ws://localhost:9001";
+  const root = (params.get("root") || "factory/cell1/robot1").replace(/\/$/, "");
+  const colors = { OK: "var(--ok)", WARNING: "var(--warn)", FAULT: "var(--fault)", CLEARED: "var(--ok)" };
+  const $ = (id) => document.getElementById(id);
+
+  let lastReading = 0;
+  let machineState = "";
+  let lastCycle = null;
+
+  function setPill(id, text, color) {
+    $(id).textContent = text;
+    $(id + "-dot").style.background = color;
+  }
+
+  function stateColor(state) {
+    return state === "RUNNING" ? "var(--ok)" : state === "STOPPING" ? "var(--warn)"
+         : state === "OFFLINE" ? "var(--fault)" : "var(--idle)";
+  }
+
+  // One bar per joint, built when the joint list changes.
+  function ensureJoints(joints) {
+    const box = $("joints");
+    if (box.dataset.names === joints.map((j) => j.joint).join("|")) return;
+    box.dataset.names = joints.map((j) => j.joint).join("|");
+    box.innerHTML = "";
+    joints.forEach((j, i) => {
+      const row = document.createElement("div");
+      row.className = "joint";
+      row.innerHTML =
+        `<div class="joint-head"><span class="name"></span><span class="nums" id="nums-${i}"></span></div>` +
+        `<div class="bar"><div class="fill" id="fill-${i}"></div>` +
+        `<div class="tick" style="left:60%"></div><div class="tick" style="left:90%"></div>` +
+        `<div class="peak" id="peak-${i}"></div></div>` +
+        `<div class="scale"><span id="detail-${i}"></span><span id="cycle-${i}"></span></div>`;
+      row.querySelector(".name").textContent = j.joint;
+      box.appendChild(row);
+    });
+  }
+
+  function showReading(reading) {
+    lastReading = Date.now();
+    ensureJoints(reading.joints);
+    reading.joints.forEach((j, i) => {
+      const fill = $("fill-" + i);
+      fill.style.width = Math.min(100, j.load_pct) + "%";
+      fill.style.background = colors[j.level] || "var(--ok)";
+      $("nums-" + i).textContent = `${j.load_pct.toFixed(1)} %`;
+      $("detail-" + i).textContent = `${j.torque_nm.toFixed(1)} / ${j.rated_nm} N·m · ${j.angle_deg.toFixed(0)}°`;
+    });
+    $("payload").textContent = reading.payload_kg.toFixed(2) + " kg";
+    $("mode").textContent = reading.mode === "dynamic" ? "dynamic loads (moving)" : "static loads";
+    if (lastCycle) showCyclePeaks(lastCycle);
+  }
+
+  function showCyclePeaks(cycle) {
+    cycle.joints.forEach((j, i) => {
+      const peak = $("peak-" + i);
+      if (!peak) return;
+      peak.style.display = "block";
+      peak.style.left = `calc(${Math.min(100, j.peak_pct)}% - 1px)`;
+      $("cycle-" + i).textContent = `last cycle: peak ${j.peak_pct.toFixed(0)} % · RMS ${j.rms_pct.toFixed(0)} %`;
+    });
+  }
+
+  function showCycle(cycle) {
+    lastCycle = cycle;
+    $("count").textContent = cycle.count;
+    $("cycle").textContent = cycle.seconds.toFixed(2) + " s";
+    $("cycle").style.color = cycle.on_takt ? "" : "var(--fault)";
+    $("takt").textContent = `takt ${cycle.takt_seconds} s · ${cycle.on_takt ? "on takt" : "behind takt"}`;
+    $("pph").textContent = cycle.parts_per_hour;
+    showCyclePeaks(cycle);
+  }
+
+  function showState(state) {
+    machineState = state.state;
+    setPill("state", state.state, stateColor(state.state));
+    setPill("health", state.health === "UNKNOWN" ? "HEALTH —" : state.health, colors[state.health] || "var(--idle)");
+    if (state.cell) $("cell").textContent = state.cell;
+  }
+
+  function showAlarm(alarm) {
+    const list = $("alarms");
+    if (list.firstElementChild && list.firstElementChild.classList.contains("empty")) list.innerHTML = "";
+    const item = document.createElement("li");
+    const time = document.createElement("time");
+    time.textContent = new Date(alarm.ts).toLocaleTimeString();
+    const level = document.createElement("span");
+    level.className = "lvl";
+    level.style.color = colors[alarm.level] || "var(--text)";
+    level.textContent = alarm.level;
+    item.append(time, level, document.createTextNode(alarm.message));
+    list.prepend(item);
+    while (list.children.length > 50) list.lastElementChild.remove();
+  }
+
+  const client = mqtt.connect(broker, { reconnectPeriod: 2000, connectTimeout: 5000 });
+  client.on("connect", () => {
+    setPill("link", "broker", "var(--ok)");
+    client.subscribe(root + "/#", { qos: 1 });
+  });
+  client.on("reconnect", () => setPill("link", "reconnecting", "var(--warn)"));
+  client.on("offline", () => setPill("link", "no broker", "var(--fault)"));
+  client.on("message", (topic, payload) => {
+    let data;
+    try { data = JSON.parse(payload.toString()); } catch { return; }
+    switch (topic.slice(root.length + 1)) {
+      case "info":
+        $("machine").textContent = `${data.arm} · ${data.joints.length} joints · ${root}`;
+        break;
+      case "state": showState(data); break;
+      case "joints": showReading(data); break;
+      case "cycle": showCycle(data); break;
+      case "alarm": showAlarm(data); break;
+    }
+  });
+
+  // No reading for 3 s while the robot says it's online: say so.
+  setInterval(() => {
+    if (machineState && machineState !== "OFFLINE" && Date.now() - lastReading > 3000) {
+      setPill("state", "NO DATA", "var(--warn)");
+    } else if (machineState) {
+      setPill("state", machineState, stateColor(machineState));
+    }
+  }, 1000);
+</script>
+</body>
+</html>
