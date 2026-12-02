@@ -18,6 +18,7 @@
 #include "hand_controller.hpp"
 #include "robotarm/intent.hpp"
 #include "robotarm/pick_planner.hpp"
+#include "robotarm/work_cycle.hpp"
 
 class QQmlEngine;
 class QJSEngine;
@@ -104,6 +105,17 @@ class TaskController : public QObject {
   Q_PROPERTY(double leftHandRollDegrees READ leftHandRollDegrees NOTIFY bodyChanged)
   Q_PROPERTY(double leftGrip READ leftGrip NOTIFY stateChanged)
 
+  // The work cell (startWorkCell): its name; "idle", "running" or
+  // "stopping" (finishing the cycle it's in); how many parts it has moved
+  // and how long the last cycle took (s); the takt time it runs to and
+  // the speed override that meets it (0..1).
+  Q_PROPERTY(QString cellName READ cellName NOTIFY cellChanged)
+  Q_PROPERTY(QString cellState READ cellState NOTIFY cellChanged)
+  Q_PROPERTY(int cycleCount READ cycleCount NOTIFY cellChanged)
+  Q_PROPERTY(double lastCycleSeconds READ lastCycleSeconds NOTIFY cellChanged)
+  Q_PROPERTY(double taktSeconds READ taktSeconds NOTIFY cellChanged)
+  Q_PROPERTY(double speedOverride READ speedOverride NOTIFY cellChanged)
+
 public:
   // The instance QML gets (see qml_singleton.hpp).
   static TaskController *create(QQmlEngine *, QJSEngine *);
@@ -156,6 +168,15 @@ public:
   QVariantMap leftHeldObject() const;
   double leftHandRollDegrees() const;
   double leftGrip() const { return _leftGrip; }
+
+  QString cellName() const { return _cellRunning || _cycleCount > 0 ? QString::fromStdString(_cell.name) : QString(); }
+  QString cellState() const;
+  int cycleCount() const { return _cycleCount; }
+  double lastCycleSeconds() const { return _lastCycleSeconds; }
+  double taktSeconds() const { return _cell.takt_seconds; }
+  double speedOverride() const { return _cellSpeed; }
+  // The work cell file startWorkCell() runs when given none.
+  void setWorkCellPath(const QString &path) { _cellPath = path; }
 
   // Actions. Slots, so QML calls them like functions
   // (TaskController.pickUp(id)) and C++ can connect signals to them.
@@ -255,8 +276,22 @@ public slots:
   // says why) if it can't be done - out of reach, too heavy, no room...
   bool pickUp(int id);
   bool putDown(double x, double z);
-  // Abandons the running sequence where it is.
+  // Abandons the running sequence where it is - for a work cell, an
+  // emergency stop: right now, part and all.
   void stop();
+
+  // Turns the scene into a production cell (a work cell file, see
+  // config/cells/ - `path`, or setWorkCellPath's when empty) and runs its
+  // pick-and-place cycle over and over: the warehouse arm in Dynamic mode,
+  // the pick and place stations as a counter and a table, a part waiting
+  // at the pick station - and as each one is set down, the next arrives.
+  // Each cycle is plan_work_cycle's, at the speed override that meets the
+  // cell's takt time (full speed if nothing does). False (and `status`
+  // says why) if the cell can't be set up or planned.
+  bool startWorkCell(const QString &path = QString());
+  // Stops the work cell at the end of the cycle it's in - the part set
+  // down, the arm back above the pick station - as a "cycle stop" does.
+  void stopWorkCell();
 
   // One click in the 3D view at (x, z) on a surface, interpreted by
   // clickMode (see the property).
@@ -287,6 +322,9 @@ signals:
   void intentChanged();
   void leftArmChanged();
   void tablesChanged();
+  void cellChanged();
+  // A work cell cycle finished: how many so far, and how long this one took.
+  void cycleCompleted(int count, double seconds);
 
 private:
   struct SceneObject {
@@ -463,6 +501,12 @@ private:
   void setStatus(const QString &status);
   void queue(const BodyPose &target, double duration, std::function<void()> on_arrive = {});
   void queue(const BodyPose &target, const PathTiming &timing, std::function<void()> on_arrive = {});
+  // Queues one cycle of the work cell's plan.
+  void queueCycle();
+  // The cell's part, its grip and release (in its plan's steps).
+  void gripPart();
+  void releasePart();
+  void finishCycle();
 
   ArmController *_arm;
   HandController *_hand;
@@ -518,6 +562,18 @@ private:
   int _leftHeldId = -1;
   double _leftGrip = 0.0;
   bool _leftGripClosed = false;
+
+  // The work cell (startWorkCell).
+  QString _cellPath;
+  WorkCell _cell;
+  CyclePlan _cellPlan;
+  double _cellSpeed = 0.0;
+  int _cellPartId = -1;
+  bool _cellRunning = false;
+  bool _cellStopping = false;
+  int _cycleCount = 0;
+  double _lastCycleSeconds = 0.0;
+  double _cycleClock = 0.0; // simulated seconds into the current cycle
   int _leftFinishingId = -1;
   // Which arm steers the body (see reachLeft).
   Mover _rightMover;

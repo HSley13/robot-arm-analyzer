@@ -143,6 +143,40 @@ bool is_planar_3r(const ArmConfig &config);
 // solve_planar_ik()).
 bool is_planar_revolute(const ArmConfig &config);
 
+// A move along the straight line from `from` to `to` - every degree of
+// freedom, body and arm, in proportion, as queued moves go - holding
+// `payload_mass`: the arm's joint torques at any point s of the way (0 at
+// `from`, 1 at `to`) while travelling it at sdot and sddot - the full
+// inverse dynamics: the arm's own motion, gravity turned by the lean, and
+// what the moving body does to the shoulder (shoulder_motion;
+// `shoulder_lateral` and `mirrored` as there). s outside 0..1 extends
+// the line. A move with from == to is holding still there.
+class StraightMove {
+public:
+  StraightMove(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from, const BodyPose &to,
+               double payload_mass, double shoulder_lateral, bool mirrored = false);
+
+  Eigen::VectorXd torques(double s, double ds, double dds) const;
+
+  // How far each degree of freedom moves, start to end.
+  const BodyRates &body_change() const { return _body_change; }
+  const std::vector<double> &arm_change() const { return _change; }
+  double roll_change() const { return _roll_change; }
+
+private:
+  ArmModel _arm;
+  std::vector<LinkInertial> _links;
+  BodyGeometry _body;
+  double _mass;
+  double _lateral;
+  bool _mirrored;
+  double _bend;
+  BodyRates _body_change;
+  double _roll_change;
+  std::vector<double> _start;
+  std::vector<double> _change;
+};
+
 // The loads of one planned move, start to finish, while holding a
 // payload: the worst joint's peak |torque| / limit, which joint, how much
 // torque, and when (seconds into the move).
@@ -175,14 +209,15 @@ MoveLoads check_move_loads(const ArmConfig &config, const BodyGeometry &body, co
 
 // How fast each degree of freedom may go, and how hard it may speed up or
 // slow down: the body's (waist yaw rad/s, lift m/s, hip bend rad/s), every
-// arm joint's, and the hand's roll.
+// arm joint's, and the hand's roll. The defaults are this robot's - what
+// the app moves it with and the work-cycle analysis plans with.
 struct MotionLimits {
-  BodyRates body_speed;
-  BodyRates body_acceleration;
-  double joint_speed = 0.0;
-  double joint_acceleration = 0.0;
-  double roll_speed = 0.0;
-  double roll_acceleration = 0.0;
+  BodyRates body_speed{1.8, 0.45, 1.2};       // ~100 deg/s, 0.45 m/s, ~70 deg/s
+  BodyRates body_acceleration{6.0, 2.0, 5.0}; // rad/s^2, m/s^2, rad/s^2
+  double joint_speed = 2.6;                   // rad/s (~150 deg/s)
+  double joint_acceleration = 10.0;           // rad/s^2
+  double roll_speed = 3.5;                    // rad/s (~200 deg/s), a forearm twisting
+  double roll_acceleration = 20.0;            // rad/s^2
 };
 
 // A move's fastest timing, or why there is none.

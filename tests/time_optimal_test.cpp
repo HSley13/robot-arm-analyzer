@@ -130,3 +130,19 @@ TEST(TimeOptimal, SaysWhenAPathCantBeFollowed) {
   EXPECT_FALSE(timing.ok);
   EXPECT_GE(grid[timing.stuck_at], 0.6);
 }
+
+TEST(TimeOptimal, ASpeedOverrideStretchesTheSameMotion) {
+  // At half speed: twice as long, through the same s at the same
+  // fraction of the way, half the sdot, a quarter of the sddot.
+  const std::vector<double> grid = unit_grid(100);
+  const PathTiming timing = time_optimal_timing(grid, std::vector<PathConstraints>(grid.size(), limits(1.0)));
+  const PathTiming half = robotarm::slowed(timing, 0.5);
+  EXPECT_NEAR(half.duration(), 2.0 * timing.duration(), 1e-12);
+  for (const double fraction : {0.1, 0.4, 0.7}) {
+    const PathState fast = sample(timing, fraction * timing.duration());
+    const PathState slow = sample(half, fraction * half.duration());
+    EXPECT_NEAR(slow.s, fast.s, 1e-12);
+    EXPECT_NEAR(slow.ds, 0.5 * fast.ds, 1e-12);
+    EXPECT_NEAR(slow.dds, 0.25 * fast.dds, 1e-12);
+  }
+}

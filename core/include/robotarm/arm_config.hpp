@@ -81,6 +81,12 @@ std::vector<LinkMass> to_link_masses(const ArmConfig &config);
 // list the Phase 2 dynamics engine expects.
 std::vector<LinkInertial> to_link_inertials(const ArmConfig &config);
 
+// The same arm as a warehouse (industrial) arm: style "industrial", named
+// "Warehouse arm", every joint free over -170..170 degrees (no human
+// joint's travel) and left unnamed - the joints are numbered. Geometry,
+// masses and torque limits are unchanged. Already industrial: unchanged.
+ArmConfig to_warehouse_arm(ArmConfig config);
+
 // Serializes an ArmConfig back to JSON, in the exact schema
 // parse_arm_config() reads - a round trip through parse_arm_config(to_json(c))
 // reproduces c exactly (verified in arm_config_test.cpp). Always writes

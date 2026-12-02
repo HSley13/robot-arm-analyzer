@@ -7,7 +7,9 @@
 
 #include "arm_controller.hpp"
 #include "hand_controller.hpp"
+#include "robotarm/arm_config.hpp"
 #include "robotarm/pick_planner.hpp"
+#include "robotarm/work_cycle.hpp"
 #include "task_controller.hpp"
 
 using robotarm::ArmController;
@@ -995,4 +997,94 @@ TEST(TaskController, TheLeftHandTwistsAndLeansWithTheBody) {
   EXPECT_NEAR(rig.task.leftHandRollDegrees(), 0.8 * 180 / M_PI, 0.5);
   rig.task.setHipBendDegrees(20.0);
   EXPECT_DOUBLE_EQ(rig.left.baseTiltDegrees(), 20.0); // one torso: both arms lean
+}
+
+namespace {
+
+const QString kCellPath = QStringLiteral(PROJECT_ROOT_DIR "/config/cells/conveyor_to_fixture.json");
+
+// Steps the cell at 120 Hz until `done` or a minute of simulated time; the
+// largest |torque| / limit any joint showed meanwhile.
+template <typename Done>
+double runCell(Rig &rig, Done done) {
+  double peak = 0.0;
+  for (int frame = 0; frame < 120 * 60 && !done(); frame++) {
+    rig.task.advance(1.0 / 120.0);
+    const QVariantList torques = rig.arm.jointTorques();
+    const QVariantList limits = rig.arm.jointTorqueLimits();
+    for (int i = 0; i < torques.size(); i++) {
+      peak = std::max(peak, std::abs(torques[i].toDouble()) / limits[i].toDouble());
+    }
+  }
+  return peak;
+}
+
+} // namespace
+
+TEST(WorkCell, RunsItsCycleAtTheTaktTimeAndTheLoadsItWasPlannedFor) {
+  Rig rig;
+  ASSERT_TRUE(rig.task.startWorkCell(kCellPath)) << rig.task.status().toStdString();
+  EXPECT_EQ(rig.arm.armStyle(), QString("industrial"));
+  EXPECT_TRUE(rig.arm.dynamicMode());
+  EXPECT_EQ(rig.task.cellState(), QString("running"));
+  EXPECT_EQ(rig.task.tables().size(), 2);
+  ASSERT_EQ(rig.task.objects().size(), 1);
+
+  QList<double> cycles;
+  QObject::connect(&rig.task, &TaskController::cycleCompleted,
+                   [&](int, double seconds) { cycles.append(seconds); });
+  runCell(rig, [&]() { return rig.task.cycleCount() >= 1; }); // into position + the first cycle
+  const double peak = runCell(rig, [&]() { return rig.task.cycleCount() >= 2; });
+  ASSERT_EQ(cycles.size(), 2);
+  EXPECT_NEAR(cycles[1], rig.task.taktSeconds(), 0.02);
+  EXPECT_NEAR(rig.task.lastCycleSeconds(), cycles[1], 1e-12);
+
+  // What the gauges showed over a cycle is what the analysis predicted
+  // for it (the same plan, at the same speed override).
+  const robotarm::ArmConfig config = robotarm::to_warehouse_arm(
+      robotarm::load_arm_config(std::string(PROJECT_ROOT_DIR) + "/config/humanoid_arm.json"));
+  const robotarm::WorkCell cell = robotarm::load_work_cell(kCellPath.toStdString());
+  const robotarm::CyclePlan plan = robotarm::plan_work_cycle(config, robotarm::BodyGeometry(), cell, cell.payload_kg);
+  const robotarm::CycleLoads predicted =
+      robotarm::cycle_loads(config, robotarm::BodyGeometry(), plan, rig.task.speedOverride());
+  double predicted_peak = 0.0;
+  for (const robotarm::JointCycleLoad &joint : predicted.joints) {
+    predicted_peak = std::max(predicted_peak, joint.peak_ratio);
+  }
+  EXPECT_NEAR(peak, predicted_peak, 0.02);
+  EXPECT_LE(peak, 0.9);
+}
+
+TEST(WorkCell, ACycleStopFinishesTheCycleItsIn) {
+  Rig rig;
+  ASSERT_TRUE(rig.task.startWorkCell(kCellPath)) << rig.task.status().toStdString();
+  runCell(rig, [&]() { return rig.task.heldId() != -1; }); // mid-cycle, holding the part
+  rig.task.stopWorkCell();
+  EXPECT_EQ(rig.task.cellState(), QString("stopping"));
+  EXPECT_TRUE(rig.task.busy());
+
+  runCell(rig, [&]() { return rig.task.cellState() == QString("idle"); });
+  EXPECT_EQ(rig.task.cellState(), QString("idle"));
+  EXPECT_EQ(rig.task.cycleCount(), 1);
+  EXPECT_FALSE(rig.task.busy());
+  EXPECT_EQ(rig.task.heldId(), -1); // the part was set down, not dropped mid-air
+  EXPECT_DOUBLE_EQ(rig.arm.payloadKg(), 0.0);
+}
+
+TEST(WorkCell, AnEmergencyStopStopsRightAway) {
+  Rig rig;
+  ASSERT_TRUE(rig.task.startWorkCell(kCellPath)) << rig.task.status().toStdString();
+  runCell(rig, [&]() { return rig.task.heldId() != -1; });
+  rig.task.stop();
+  EXPECT_EQ(rig.task.cellState(), QString("idle"));
+  EXPECT_FALSE(rig.task.busy());
+}
+
+TEST(WorkCell, ABadCellFileIsRefusedAndNothingChanges) {
+  Rig rig;
+  const int tables = rig.task.tables().size();
+  EXPECT_FALSE(rig.task.startWorkCell(QStringLiteral("/no/such/cell.json")));
+  EXPECT_NE(rig.task.status().indexOf("Can't load the work cell"), -1) << rig.task.status().toStdString();
+  EXPECT_EQ(rig.task.cellState(), QString("idle"));
+  EXPECT_EQ(rig.task.tables().size(), tables);
 }

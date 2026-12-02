@@ -294,13 +294,7 @@ void ArmController::convertToIndustrial() {
   if (_config.style == "industrial") {
     return;
   }
-  _config.style = "industrial";
-  _config.name = "Warehouse arm";
-  for (JointConfig &joint : _config.joints) {
-    joint.name.clear();
-    joint.min_degrees = -170.0;
-    joint.max_degrees = 170.0;
-  }
+  _config = to_warehouse_arm(std::move(_config));
   _aiMode = false;
   recompute();
 }

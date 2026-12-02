@@ -82,4 +82,11 @@ struct PathState {
 };
 PathState sample(const PathTiming &timing, double t);
 
+// The same timing run at a speed override (0..1]: every instant `speed`
+// times as fast along the path - sdot scaled by speed, sddot by speed^2,
+// the duration by 1/speed - as a robot controller's override does. Any
+// torque row's velocity and acceleration parts shrink with it, so a
+// timing that met its limits still does.
+PathTiming slowed(const PathTiming &timing, double speed);
+
 } // namespace robotarm

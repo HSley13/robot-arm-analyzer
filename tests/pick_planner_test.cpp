@@ -639,16 +639,7 @@ TEST(MoveLoads, MovingFasterLoadsTheJointsMore) {
 namespace {
 
 // The limits TaskController moves the body and arm with.
-robotarm::MotionLimits app_limits() {
-  robotarm::MotionLimits limits;
-  limits.body_speed = {1.8, 0.45, 1.2};
-  limits.body_acceleration = {6.0, 2.0, 5.0};
-  limits.joint_speed = 2.6;
-  limits.joint_acceleration = 10.0;
-  limits.roll_speed = 3.5;
-  limits.roll_acceleration = 20.0;
-  return limits;
-}
+robotarm::MotionLimits app_limits() { return {}; }
 
 // Lifting something from low in front up to chest height: crouched and
 // leaning forward to straighter and taller, the arm folding in.

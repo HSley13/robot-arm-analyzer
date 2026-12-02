@@ -85,6 +85,24 @@ Add or remove a joint (or press *Warehouse*) and the right arm becomes an indust
 
 Ten kinds of objects: bottle, can, mug, box, book, ball, traffic cone, potted plant, dumbbell and kettlebell (its color band follows its weight). Three kinds of furniture: table, low coffee table and kitchen-height counter. Add as many as you like, drag them around (whatever stands on a table moves with it), change any object's mass.
 
+### A factory work cell
+
+A production cell's pick-and-place job, sized the way an engineer sizes an arm for one. The shipped cell (`config/cells/conveyor_to_fixture.json`) has the warehouse arm take a **2 kg box** from an infeed conveyor (0.92 m high) and set it in a fixture (0.72 m high) a quarter turn away, **one part every 5 s** (the line's takt time). Every move is planned and timed like a pick-up (least-loaded poses, time-optimal timing), then the whole cycle runs at the speed override that just meets the takt, as a robot controller's override would.
+
+`work_cycle_report` prints what the cycle asks of each joint (simulated, from the model's dynamics):
+
+| Joint | Rated | Peak (at takt) | RMS over the cycle | Peak during |
+|---|---|---|---|---|
+| Joint 1 | 90 N·m | 32.4 N·m · **36 %** | 20.7 N·m · 23 % | down to place |
+| Joint 2 | 45 N·m | 14.1 N·m · **31 %** | 7.7 N·m · 17 % | down to place |
+| Joint 3 | 12 N·m | 0.6 N·m · 5 % | 0.2 N·m · 2 % | transfer |
+
+- **Cycle:** fastest 4.60 s (moves 4.00 s + gripper 0.60 s); at the 5 s takt it runs at 91 % speed, 720 parts/h. The waist's quarter turn (1.1 s each way) is the longest step: here the motion limits set the pace, not the torques.
+- **Heaviest part that keeps the takt:** 5.0 kg. Heavier, the joints' 90 % limit slows the moves until the cycle misses 5 s.
+- **Why two numbers per joint:** the peak has to stay under what the drive can deliver at any instant. The RMS is the heat the motor must shed over a shift, which is what a continuous rating covers; a motor can pass on peak and still overheat. (The model has one rating per joint, used for both.)
+
+In the app, the **Work cell** card (or `--cell`) builds the cell and runs it continuously in Dynamic mode, so the gauges show the live loads; a test checks they match the report's peak within 2 %. **Cycle stop** finishes the part in hand; **Stop** stops at once.
+
 ---
 
 ## Where the AI is
@@ -309,7 +327,7 @@ Only the commands are recorded, no camera images. `--record-dir DIR` records som
 | **MediaPipe · OpenCV** | webcam control: pose and hand tracking, camera and preview |
 | **Qt WebSockets** | the bridge that lets outside programs (the webcam control) drive the robot |
 | **nlohmann/json** | robot configs and network weights |
-| **GoogleTest · unittest** | 431 unit and integration tests (C++ and Python) |
+| **GoogleTest · unittest** | 443 unit and integration tests (C++ and Python) |
 | **CMake** | build (with `qt_add_qml_module`) |
 
 ---
@@ -334,6 +352,14 @@ Optional launch flags, mostly for reproducible scenes and screenshots:
 ./build/bin/robotarm_app --industrial 5 --pick 3                       # 5-joint warehouse arm picks the can
 ./build/bin/robotarm_app --table "counter,-0.55,0.45" --add "plant,-0.55,0.30"
 ./build/bin/robotarm_app --scan 40 --camera 60,-10,2.4 --screenshot shot.png
+./build/bin/robotarm_app --cell                                        # run the factory work cell
+```
+
+The work cell's report, without the app (`--json` for machine-readable output):
+
+```bash
+./build/bin/work_cycle_report                                          # the shipped cell
+./build/bin/work_cycle_report --payload 4 --takt 6                     # what-ifs
 ```
 
 ## Tests
@@ -342,7 +368,7 @@ Optional launch flags, mostly for reproducible scenes and screenshots:
 ctest --test-dir build
 ```
 
-431 tests (369 C++ in 26 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
+443 tests (381 C++ in 27 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing, work-cell cycles, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
 
 ## Retraining the neural network
 
