@@ -48,34 +48,25 @@ constexpr double kMoved = 0.03; // m
 // faster than its top speed, and speeding up or slowing down no faster
 // than its top acceleration - all together, so a big move is one
 // coordinated motion whose parts finish at the same time.
-constexpr double kFollowRate = 10.0;       // 1/s
-constexpr double kMaxYawSpeed = 1.8;       // rad/s (~100 deg/s)
-constexpr double kMaxLiftSpeed = 0.45;     // m/s
-constexpr double kMaxBendSpeed = 1.2;      // rad/s (~70 deg/s)
-constexpr double kMaxJointSpeed = 2.6;     // rad/s (~150 deg/s)
-constexpr double kMaxRollSpeed = 3.5;      // rad/s (~200 deg/s), a forearm twisting
-constexpr double kMaxYawAccel = 6.0;       // rad/s^2
-constexpr double kMaxLiftAccel = 2.0;      // m/s^2
-constexpr double kMaxBendAccel = 5.0;      // rad/s^2
-constexpr double kMaxJointAccel = 10.0;    // rad/s^2
-constexpr double kMaxRollAccel = 20.0;     // rad/s^2
+constexpr double kFollowRate = 10.0; // 1/s
+// The robot's top speeds and accelerations (MotionLimits' defaults).
+constexpr MotionLimits kLimits{};
+constexpr double kMaxYawSpeed = kLimits.body_speed.yaw;
+constexpr double kMaxLiftSpeed = kLimits.body_speed.hip_height;
+constexpr double kMaxBendSpeed = kLimits.body_speed.hip_bend;
+constexpr double kMaxJointSpeed = kLimits.joint_speed;
+constexpr double kMaxRollSpeed = kLimits.roll_speed;
+constexpr double kMaxYawAccel = kLimits.body_acceleration.yaw;
+constexpr double kMaxLiftAccel = kLimits.body_acceleration.hip_height;
+constexpr double kMaxBendAccel = kLimits.body_acceleration.hip_bend;
+constexpr double kMaxJointAccel = kLimits.joint_acceleration;
+constexpr double kMaxRollAccel = kLimits.roll_acceleration;
 constexpr double kMaxHandRoll = kPi / 2.0; // rad, palm straight up or down
 constexpr double kArrived = 1e-3;          // rad or m left to go
 // A planned move holding an object never takes a joint into the gauges'
 // red zone (90 % of its limit), counting the loads of moving it - and
 // goes as fast as that, and the top speeds and accelerations, allow.
 constexpr double kMoveLoadLimit = 0.9;
-
-MotionLimits motionLimits() {
-  MotionLimits limits;
-  limits.body_speed = {kMaxYawSpeed, kMaxLiftSpeed, kMaxBendSpeed};
-  limits.body_acceleration = {kMaxYawAccel, kMaxLiftAccel, kMaxBendAccel};
-  limits.joint_speed = kMaxJointSpeed;
-  limits.joint_acceleration = kMaxJointAccel;
-  limits.roll_speed = kMaxRollSpeed;
-  limits.roll_acceleration = kMaxRollAccel;
-  return limits;
-}
 
 double wrap(double angle) {
   while (angle > kPi) {
@@ -1276,7 +1267,7 @@ double TaskController::stepDuration(const BodyPose &from, const BodyPose &to) co
 std::optional<PathTiming> TaskController::heldMoveTiming(const BodyPose &from, const BodyPose &to, double mass,
                                                           QString &reason) const {
   const TimedMove move = time_optimal_move(_arm->config(), _geometry, from, to, mass, _geometry.shoulder_lateral,
-                                           motionLimits(), kMoveLoadLimit);
+                                           kLimits, kMoveLoadLimit);
   if (move.ok) {
     return move.timing;
   }

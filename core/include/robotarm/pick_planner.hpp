@@ -175,14 +175,15 @@ MoveLoads check_move_loads(const ArmConfig &config, const BodyGeometry &body, co
 
 // How fast each degree of freedom may go, and how hard it may speed up or
 // slow down: the body's (waist yaw rad/s, lift m/s, hip bend rad/s), every
-// arm joint's, and the hand's roll.
+// arm joint's, and the hand's roll. The defaults are this robot's - what
+// the app moves it with and the work-cycle analysis plans with.
 struct MotionLimits {
-  BodyRates body_speed;
-  BodyRates body_acceleration;
-  double joint_speed = 0.0;
-  double joint_acceleration = 0.0;
-  double roll_speed = 0.0;
-  double roll_acceleration = 0.0;
+  BodyRates body_speed{1.8, 0.45, 1.2};       // ~100 deg/s, 0.45 m/s, ~70 deg/s
+  BodyRates body_acceleration{6.0, 2.0, 5.0}; // rad/s^2, m/s^2, rad/s^2
+  double joint_speed = 2.6;                   // rad/s (~150 deg/s)
+  double joint_acceleration = 10.0;           // rad/s^2
+  double roll_speed = 3.5;                    // rad/s (~200 deg/s), a forearm twisting
+  double roll_acceleration = 20.0;            // rad/s^2
 };
 
 // A move's fastest timing, or why there is none.
