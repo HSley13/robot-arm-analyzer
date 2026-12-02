@@ -181,4 +181,18 @@ PathState sample(const PathTiming &timing, double t) {
   return {s, std::max(0.0, speed + u * tau), u};
 }
 
+PathTiming slowed(const PathTiming &timing, double speed) {
+  PathTiming result = timing;
+  for (double &x : result.x) {
+    x *= speed * speed;
+  }
+  for (double &u : result.u) {
+    u *= speed * speed;
+  }
+  for (double &t : result.times) {
+    t /= speed;
+  }
+  return result;
+}
+
 } // namespace robotarm
