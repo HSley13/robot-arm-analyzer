@@ -8,6 +8,8 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+
+#include <memory>
 #include <QUrl>
 #include <QVariantMap>
 #include <QVector3D>
@@ -24,6 +26,9 @@
 #include "session_recorder.hpp"
 #endif
 #include "task_controller.hpp"
+#ifdef ROBOTARM_HAS_MQTT
+#include "telemetry_publisher.hpp"
+#endif
 #include "webcam_controller.hpp"
 
 #ifndef APP_QML_DIR
@@ -78,6 +83,9 @@ int main(int argc, char *argv[]) {
                                       "samples");
   const QCommandLineOption pickOption("pick", "Pick up object N (1-based, in creation order) at startup.", "N");
   const QCommandLineOption putOption("put", "After --pick, put the object down at x,z (meters).", "x,z");
+  const QCommandLineOption mqttOption("mqtt", "Publish telemetry to the MQTT broker at host[:port] (port 1883 if not given).",
+                                      "host[:port]");
+  const QCommandLineOption mqttTopicOption("mqtt-topic", "Telemetry topic root (default factory/cell1/robot1).", "root");
   const QCommandLineOption cellOption("cell", "Start the work cell (config/cells/conveyor_to_fixture.json) at startup.");
   const QCommandLineOption atOption("at", "Stop the --pick/--put motion this many seconds in (default: run it to the end).",
                                     "seconds");
@@ -104,7 +112,7 @@ int main(int argc, char *argv[]) {
   parser.addOptions({poseOption, payloadOption, openHandOption, cameraOption, focusOption, screenshotOption,
                      delayOption, scanOption, pickOption, putOption, cellOption, atOption, sizeOption,
                      industrialOption, tableOption, addOption, bridgePortOption,
-                     bridgeLanOption, noBridgeOption, recordDirOption, noRecordOption, noWebcamOption});
+                     bridgeLanOption, noBridgeOption, recordDirOption, noRecordOption, noWebcamOption, mqttOption, mqttTopicOption});
   parser.process(app);
 
 
@@ -265,6 +273,29 @@ int main(int argc, char *argv[]) {
   if (!parser.isSet(noWebcamOption) && !parser.isSet(screenshotOption)) {
     webcam.start();
   }
+
+  // Telemetry for the plant's monitoring: joint loads, alarms, state and
+  // cycle reports over MQTT (see telemetry_model.hpp).
+#ifdef ROBOTARM_HAS_MQTT
+  std::unique_ptr<robotarm::TelemetryPublisher> telemetry;
+  if (parser.isSet(mqttOption)) {
+    robotarm::TelemetryPublisher::Options options;
+    const QStringList address = parser.value(mqttOption).split(QLatin1Char(':'));
+    options.host = address.value(0, options.host);
+    if (address.size() > 1) {
+      options.port = static_cast<quint16>(address[1].toUInt());
+    }
+    if (parser.isSet(mqttTopicOption)) {
+      options.root = parser.value(mqttTopicOption);
+    }
+    telemetry = std::make_unique<robotarm::TelemetryPublisher>(&controller, &taskController, options);
+    telemetry->start();
+  }
+#else
+  if (parser.isSet(mqttOption)) {
+    qWarning("--mqtt: this build has no MQTT support (Qt MQTT wasn't found)");
+  }
+#endif
 
   QQmlApplicationEngine engine;
   engine.addImportPath(QStringLiteral("qrc:/qt/qml")); // the default from Qt 6.5 on

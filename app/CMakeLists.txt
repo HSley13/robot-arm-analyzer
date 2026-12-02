@@ -56,6 +56,18 @@ else()
   set(ROBOTARM_HAS_SENSOR_BRIDGE OFF CACHE INTERNAL "Qt WebSockets found: build the sensor bridge")
 endif()
 
+# Telemetry over MQTT (--mqtt) needs Qt MQTT; without it the app builds
+# without the publisher. The messages themselves (telemetry_model) are
+# always built, and tested.
+find_package(Qt6 QUIET COMPONENTS Mqtt)
+if(TARGET Qt6::Mqtt)
+  target_sources(robotarm_app_core PRIVATE telemetry_publisher.cpp telemetry_publisher.hpp)
+  target_link_libraries(robotarm_app_core PUBLIC Qt6::Mqtt)
+  target_compile_definitions(robotarm_app_core PUBLIC ROBOTARM_HAS_MQTT)
+else()
+  message(STATUS "Qt MQTT not found - building without MQTT telemetry")
+endif()
+
 # ...and they're the QML module `Humanoid.Backend`: every class marked
 # QML_ELEMENT (+ QML_SINGLETON) becomes a QML type - QML says
 # `import Humanoid.Backend` and uses `ArmController.jointCount`,
