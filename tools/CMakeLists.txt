@@ -3,3 +3,7 @@ target_link_libraries(generate_training_data PRIVATE robotarm_core)
 
 add_executable(generate_dynamic_training_data generate_dynamic_training_data.cpp)
 target_link_libraries(generate_dynamic_training_data PRIVATE robotarm_core)
+
+add_executable(work_cycle_report work_cycle_report.cpp)
+target_link_libraries(work_cycle_report PRIVATE robotarm_core)
+target_compile_definitions(work_cycle_report PRIVATE PROJECT_ROOT_DIR="${CMAKE_SOURCE_DIR}")
