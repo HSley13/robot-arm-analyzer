@@ -219,6 +219,20 @@ nlohmann::json to_json(const ArmConfig &config) {
   return document;
 }
 
+ArmConfig to_warehouse_arm(ArmConfig config) {
+  if (config.style == "industrial") {
+    return config;
+  }
+  config.style = "industrial";
+  config.name = "Warehouse arm";
+  for (JointConfig &joint : config.joints) {
+    joint.name.clear();
+    joint.min_degrees = -170.0;
+    joint.max_degrees = 170.0;
+  }
+  return config;
+}
+
 void save_arm_config(const ArmConfig &config, const std::filesystem::path &path) {
   std::ofstream file(path);
   if (!file) {

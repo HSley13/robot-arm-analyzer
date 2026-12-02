@@ -342,3 +342,19 @@ TEST(ArmConfig, ShippedArmStaticsEqualDynamicsAtRest) {
     }
   }
 }
+
+TEST(ArmConfig, AWarehouseArmIsTheSameArmWithNumberedFreeJoints) {
+  const ArmConfig humanoid = load_arm_config(std::string(PROJECT_ROOT_DIR) + "/config/humanoid_arm.json");
+  const ArmConfig warehouse = robotarm::to_warehouse_arm(humanoid);
+  EXPECT_EQ(warehouse.style, "industrial");
+  ASSERT_EQ(warehouse.joints.size(), humanoid.joints.size());
+  for (size_t i = 0; i < warehouse.joints.size(); i++) {
+    EXPECT_TRUE(warehouse.joints[i].name.empty());
+    EXPECT_DOUBLE_EQ(warehouse.joints[i].min_degrees, -170.0);
+    EXPECT_DOUBLE_EQ(warehouse.joints[i].max_degrees, 170.0);
+    EXPECT_DOUBLE_EQ(warehouse.joints[i].dh.a, humanoid.joints[i].dh.a);
+    EXPECT_DOUBLE_EQ(warehouse.joints[i].mass, humanoid.joints[i].mass);
+    EXPECT_DOUBLE_EQ(warehouse.joints[i].torque_limit, humanoid.joints[i].torque_limit);
+  }
+  EXPECT_EQ(robotarm::to_warehouse_arm(warehouse).name, warehouse.name); // already one: unchanged
+}
