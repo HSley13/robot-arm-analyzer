@@ -1474,6 +1474,11 @@ bool TaskController::putDown(double x, double z) {
 
 void TaskController::stop() {
   cancelReach();
+  if (_cellRunning) {
+    _cellRunning = false;
+    _cellStopping = false;
+    emit cellChanged();
+  }
   if (_steps.empty()) {
     return;
   }
@@ -1486,6 +1491,9 @@ void TaskController::stop() {
 
 void TaskController::advance(double seconds) {
   clearMotion(); // whatever moves this step sets its own rates
+  if (_cellRunning) {
+    _cycleClock += seconds;
+  }
   if (_leftFollowing && seconds > 0.0) {
     followLeft(seconds);
   }
@@ -1497,6 +1505,179 @@ void TaskController::advance(double seconds) {
     runSteps(seconds);
   }
   publishMotion();
+}
+
+// ---- the work cell ---------------------------------------------------------
+
+QString TaskController::cellState() const {
+  if (!_cellRunning) {
+    return QStringLiteral("idle");
+  }
+  return _cellStopping ? QStringLiteral("stopping") : QStringLiteral("running");
+}
+
+bool TaskController::startWorkCell(const QString &path) {
+  if (_cellRunning) {
+    setStatus(QStringLiteral("The work cell is already running"));
+    return false;
+  }
+  if (busy() || _heldId != -1 || _leftHeldId != -1) {
+    setStatus(QStringLiteral("Finish the current move, and put down what's held, first"));
+    return false;
+  }
+  WorkCell cell;
+  try {
+    cell = load_work_cell((path.isEmpty() ? _cellPath : path).toStdString());
+  } catch (const std::exception &error) {
+    setStatus(QStringLiteral("Can't load the work cell: %1").arg(QString::fromUtf8(error.what())));
+    return false;
+  }
+  if (!useIndustrialArm()) {
+    return false;
+  }
+  _arm->setDynamicMode(true); // the loads of moving are the point
+
+  // The scene becomes the cell: its two stations, and the first part
+  // waiting at the pick station.
+  _objects.clear();
+  _tables.clear();
+  _selectedId = -1;
+  emit objectsChanged();
+  emit tablesChanged();
+  const QString part_type = QString::fromStdString(cell.part_type);
+  const double footprint = shapeOf(part_type, cell.payload_kg).footprint;
+  for (const WorkStation *station : {&cell.pick, &cell.place}) {
+    if (addTable(QString::fromStdString(station->kind), station->x, station->z) < 0) {
+      return false;
+    }
+    const double surface = supportHeightAt(station->x, station->z, footprint);
+    if (std::abs(surface - station->surface_height) > 0.01) {
+      setStatus(QStringLiteral("The %1's surface is %2 m high here, the cell says %3 m")
+                    .arg(QString::fromStdString(station->name))
+                    .arg(surface, 0, 'f', 2)
+                    .arg(station->surface_height, 0, 'f', 2));
+      return false;
+    }
+  }
+  _cellPartId = addObject(part_type, cell.payload_kg, cell.pick.x, cell.pick.z);
+  if (_cellPartId < 0) {
+    return false;
+  }
+
+  _cellPlan = plan_work_cycle(_arm->config(), _geometry, cell, cell.payload_kg, kLimits, kMoveLoadLimit);
+  if (!_cellPlan.ok) {
+    setStatus(QStringLiteral("Can't run the %1: %2")
+                  .arg(QString::fromStdString(cell.name), QString::fromStdString(_cellPlan.reason)));
+    return false;
+  }
+  _cell = cell;
+  _cellSpeed = speed_for_cycle_time(_cellPlan, cell.takt_seconds);
+  if (_cellSpeed > 0.0) {
+    setStatus(QStringLiteral("%1: a %2 every %3 s, at %4 % speed")
+                  .arg(QString::fromStdString(cell.name), part_type)
+                  .arg(cell.takt_seconds, 0, 'f', 1)
+                  .arg(100.0 * _cellSpeed, 0, 'f', 0));
+  } else {
+    _cellSpeed = 1.0;
+    setStatus(QStringLiteral("%1: flat out, %2 s a cycle - slower than its %3 s takt")
+                  .arg(QString::fromStdString(cell.name))
+                  .arg(_cellPlan.fastest_seconds(), 0, 'f', 2)
+                  .arg(cell.takt_seconds, 0, 'f', 1));
+  }
+  _cellRunning = true;
+  _cellStopping = false;
+  _cycleCount = 0;
+  _lastCycleSeconds = 0.0;
+  _gripperWidth = kGripperOpen;
+  _arm->setGripperOpen(true);
+
+  // Into position above the pick station, then cycle.
+  const BodyPose &start = _cellPlan.steps.front().from;
+  queue(start, stepDuration(currentPose(), start), [this]() {
+    _cycleClock = 0.0;
+    queueCycle();
+  });
+  emit cellChanged();
+  return true;
+}
+
+void TaskController::stopWorkCell() {
+  if (!_cellRunning || _cellStopping) {
+    return;
+  }
+  _cellStopping = true;
+  setStatus(QStringLiteral("Stopping at the end of this cycle..."));
+  emit cellChanged();
+}
+
+void TaskController::queueCycle() {
+  const std::vector<CycleStep> &steps = _cellPlan.steps;
+  for (size_t i = 0; i < steps.size(); i++) {
+    const CycleStep &step = steps[i];
+    // The gripper closes on arriving at the part (the grip step is it
+    // closing, holding the part), and lets go at the end of the release.
+    std::function<void()> on_arrive;
+    if (i + 1 < steps.size() && steps[i + 1].grips) {
+      on_arrive = [this]() { gripPart(); };
+    } else if (step.releases) {
+      on_arrive = [this]() { releasePart(); };
+    } else if (i + 1 == steps.size()) {
+      on_arrive = [this]() { finishCycle(); };
+    }
+    if (step.hold_seconds > 0.0) {
+      queue(step.to, step.hold_seconds, std::move(on_arrive));
+    } else {
+      queue(step.to, slowed(step.timing, _cellSpeed), std::move(on_arrive));
+    }
+  }
+}
+
+void TaskController::gripPart() {
+  SceneObject *part = findObject(_cellPartId);
+  if (part == nullptr) {
+    return;
+  }
+  part->grasp_mode = QStringLiteral("top");
+  part->grasp_height = _cell.part_grip_height;
+  _heldId = part->id;
+  _gripperWidth = 2.0 * shapeOf(part->type, part->mass).grip_radius;
+  _arm->setPayloadKg(part->mass);
+  _arm->setGripperOpen(false);
+  emit objectsChanged();
+  emit stateChanged();
+}
+
+void TaskController::releasePart() {
+  if (SceneObject *part = findObject(_cellPartId)) {
+    part->base = Eigen::Vector3d(_cell.place.x, _cell.place.surface_height, _cell.place.z);
+    part->grasp_mode.clear();
+  }
+  _heldId = -1;
+  _gripperWidth = kGripperOpen;
+  _arm->setPayloadKg(0.0);
+  _arm->setGripperOpen(true);
+  emit objectsChanged();
+  emit stateChanged();
+}
+
+void TaskController::finishCycle() {
+  _cycleCount++;
+  _lastCycleSeconds = _cycleClock;
+  _cycleClock = 0.0;
+  // The finished part goes on down the line; the next one is waiting.
+  if (SceneObject *part = findObject(_cellPartId)) {
+    part->base = Eigen::Vector3d(_cell.pick.x, _cell.pick.surface_height, _cell.pick.z);
+    emit objectsChanged();
+  }
+  emit cycleCompleted(_cycleCount, _lastCycleSeconds);
+  if (_cellStopping) {
+    _cellRunning = false;
+    _cellStopping = false;
+    setStatus(QStringLiteral("Work cell stopped after %1 cycles").arg(_cycleCount));
+  } else {
+    queueCycle();
+  }
+  emit cellChanged();
 }
 
 void TaskController::runSteps(double seconds) {
