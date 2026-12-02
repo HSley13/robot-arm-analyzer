@@ -1,0 +1,151 @@
+#pragma once
+
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include <Eigen/Dense>
+#include <nlohmann/json.hpp>
+
+#include "robotarm/arm_config.hpp"
+#include "robotarm/pick_planner.hpp"
+#include "robotarm/time_optimal.hpp"
+
+namespace robotarm {
+
+// A production cell's pick-and-place job, and what it asks of the arm's
+// joints.
+//
+// The job: parts arrive at a pick station (an infeed conveyor's end, a
+// tray), the arm takes each one from above with its parallel gripper and
+// sets it in a place station (a fixture, the next machine's input), then
+// goes back for the next - over and over, once per cycle. The line runs at
+// a fixed rhythm, the takt time: one part every `takt_seconds`. Two
+// questions matter when choosing (or checking) an arm for that job:
+//
+//   * can it keep up - is its fastest cycle within the takt time, and
+//   * what does it cost its motors - each joint's PEAK torque (must stay
+//     under what the drive can deliver at any instant) and its RMS torque
+//     over a whole cycle (the heat the motor has to get rid of, which is
+//     what its continuous rating is about; a motor that peaks fine can
+//     still overheat over a shift).
+//
+// Here a cycle is planned the way the app plans a pick-up - plan_grasp
+// finds the least-loaded whole-body pose for each point, every move is a
+// straight line between poses timed by time_optimal_move - and then run at
+// a speed override (as a real robot controller's: every move's timing
+// stretched by 1/override, the dwells unchanged) slow enough to just meet
+// the takt time.
+
+// One station: where on the floor, and the height of the surface the part
+// stands on. `kind` is only for showing it ("counter", "table").
+struct WorkStation {
+  std::string name;
+  std::string kind;
+  double x = 0.0;            // m, world (the 3D view's: +Y up, waist axis at the origin)
+  double z = 0.0;            // m
+  double surface_height = 0; // m above the floor
+};
+
+struct WorkCell {
+  std::string name;
+  std::string part_type = "box"; // for showing it
+  double payload_kg = 2.0;
+  double part_grip_height = 0.125; // m, where the gripper takes the part, above its base
+  double gripper_reach = 0.075;    // m, the gripper fingers' center past the arm's flange
+  double approach_height = 0.10;   // m, approached and left straight down / up from this far above
+  double grip_seconds = 0.3;       // closing the gripper
+  double release_seconds = 0.3;    // opening it
+  double takt_seconds = 4.0;       // the line's rhythm: one part this often
+  WorkStation pick;
+  WorkStation place;
+
+  // Where the gripper's center has to be to take / leave the part.
+  Eigen::Vector3d pick_point() const;
+  Eigen::Vector3d place_point() const;
+};
+
+// Parses / reads a work cell file (see config/cells/). Throws
+// std::runtime_error naming the field on anything missing or malformed.
+WorkCell parse_work_cell(const nlohmann::json &document);
+WorkCell load_work_cell(const std::filesystem::path &path);
+
+// One step of the cycle: a move (timing.duration() > 0) or holding still
+// at `from` == `to` for hold_seconds (closing / opening the gripper).
+// `payload_kg` is what the gripper holds during it.
+struct CycleStep {
+  std::string name;
+  BodyPose from;
+  BodyPose to;
+  double payload_kg = 0.0;
+  PathTiming timing;
+  double hold_seconds = 0.0;
+  bool grips = false;    // the part is taken at the end of this step
+  bool releases = false; // and let go of at the end of this one
+};
+
+// The cycle, as a loop from above the pick station back to it:
+//   down to pick -> grip -> lift -> transfer -> down to place -> release
+//   -> up from place -> return.
+// Every move as fast as time_optimal_move allows (under `load_limit` of
+// each joint's torque limit, within the motion limits). ok false, and
+// `reason` says why, if a station is out of reach or a move impossible.
+struct CyclePlan {
+  bool ok = false;
+  std::string reason;
+  std::vector<CycleStep> steps;
+  double move_seconds = 0.0; // the moves at full speed
+  double hold_seconds = 0.0; // the gripper's dwells
+
+  // The fastest cycle: full speed, plus the dwells.
+  double fastest_seconds() const { return move_seconds + hold_seconds; }
+};
+
+CyclePlan plan_work_cycle(const ArmConfig &config, const BodyGeometry &body, const WorkCell &cell,
+                          double payload_kg, const MotionLimits &limits = {}, double load_limit = 0.9);
+
+// The speed override (0..1] that makes the cycle take `cycle_seconds`,
+// or 0 if even full speed is too slow.
+double speed_for_cycle_time(const CyclePlan &plan, double cycle_seconds);
+
+// One joint over a whole cycle: the largest |torque| and when, and the
+// root-mean-square torque - each also as a fraction of its torque limit
+// (the rating).
+struct JointCycleLoad {
+  double peak_torque = 0.0;
+  double peak_ratio = 0.0;
+  double peak_time = 0.0; // s into the cycle
+  std::string peak_step;  // during which step
+  double rms_torque = 0.0;
+  double rms_ratio = 0.0;
+};
+
+struct CycleLoads {
+  double cycle_seconds = 0.0;
+  double speed = 1.0;
+  std::vector<JointCycleLoad> joints;
+};
+
+// Runs the plan once at `speed` (see speed_for_cycle_time) and measures
+// every joint, sampling every `dt` seconds.
+CycleLoads cycle_loads(const ArmConfig &config, const BodyGeometry &body, const CyclePlan &plan, double speed,
+                       double dt = 0.002);
+
+// Where in a cycle run at `speed` the arm is at time t (0..cycle length):
+// the step, and the progress along it (its sdot and sddot per second, at
+// that speed) - what a controller playing the cycle follows.
+struct CycleState {
+  size_t step = 0;
+  PathState path;
+};
+CycleState cycle_state(const CyclePlan &plan, double speed, double t);
+double cycle_seconds(const CyclePlan &plan, double speed);
+
+// The heaviest part (kg, to within `tolerance`) the arm can cycle within
+// `cycle_seconds` without any joint passing `load_limit` - 0 if not even
+// an empty gripper keeps up. Searches 0..max_kg.
+double max_payload_for_cycle_time(const ArmConfig &config, const BodyGeometry &body, const WorkCell &cell,
+                                  double cycle_seconds, const MotionLimits &limits = {}, double load_limit = 0.9,
+                                  double max_kg = 30.0, double tolerance = 0.05);
+
+} // namespace robotarm
