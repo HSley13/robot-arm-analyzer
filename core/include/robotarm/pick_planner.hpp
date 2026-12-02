@@ -143,6 +143,40 @@ bool is_planar_3r(const ArmConfig &config);
 // solve_planar_ik()).
 bool is_planar_revolute(const ArmConfig &config);
 
+// A move along the straight line from `from` to `to` - every degree of
+// freedom, body and arm, in proportion, as queued moves go - holding
+// `payload_mass`: the arm's joint torques at any point s of the way (0 at
+// `from`, 1 at `to`) while travelling it at sdot and sddot - the full
+// inverse dynamics: the arm's own motion, gravity turned by the lean, and
+// what the moving body does to the shoulder (shoulder_motion;
+// `shoulder_lateral` and `mirrored` as there). s outside 0..1 extends
+// the line. A move with from == to is holding still there.
+class StraightMove {
+public:
+  StraightMove(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from, const BodyPose &to,
+               double payload_mass, double shoulder_lateral, bool mirrored = false);
+
+  Eigen::VectorXd torques(double s, double ds, double dds) const;
+
+  // How far each degree of freedom moves, start to end.
+  const BodyRates &body_change() const { return _body_change; }
+  const std::vector<double> &arm_change() const { return _change; }
+  double roll_change() const { return _roll_change; }
+
+private:
+  ArmModel _arm;
+  std::vector<LinkInertial> _links;
+  BodyGeometry _body;
+  double _mass;
+  double _lateral;
+  bool _mirrored;
+  double _bend;
+  BodyRates _body_change;
+  double _roll_change;
+  std::vector<double> _start;
+  std::vector<double> _change;
+};
+
 // The loads of one planned move, start to finish, while holding a
 // payload: the worst joint's peak |torque| / limit, which joint, how much
 // torque, and when (seconds into the move).

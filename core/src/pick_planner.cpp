@@ -149,63 +149,6 @@ BaseMotion shoulder_motion(const BodyGeometry &body, double hip_bend, const Body
 
 namespace {
 
-// A move along the straight line from `from` to `to`, every degree of
-// freedom together - its arm's torques at any point s (0..1) of the way,
-// going sdot and sddot along it.
-class StraightMove {
-public:
-  StraightMove(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from, const BodyPose &to,
-               double payload_mass, double shoulder_lateral, bool mirrored)
-      : _arm(to_arm_model(config)), _links(to_link_inertials(config)), _body(body), _mass(payload_mass),
-        _lateral(shoulder_lateral), _mirrored(mirrored), _bend(from.hip_bend),
-        _body_change{wrap_angle(to.yaw - from.yaw), to.hip_height - from.hip_height, to.hip_bend - from.hip_bend},
-        _roll_change(to.hand_roll - from.hand_roll) {
-    const size_t n = config.joints.size();
-    _start.assign(n, 0.0);
-    _change.assign(n, 0.0);
-    for (size_t i = 0; i < n; i++) {
-      _start[i] = i < from.arm.size() ? from.arm[i] : 0.0;
-      _change[i] = (i < from.arm.size() && i < to.arm.size()) ? to.arm[i] - from.arm[i] : 0.0;
-    }
-  }
-
-  const BodyRates &body_change() const { return _body_change; }
-  const std::vector<double> &arm_change() const { return _change; }
-  double roll_change() const { return _roll_change; }
-
-  Eigen::VectorXd torques(double s, double ds, double dds) const {
-    const size_t n = _start.size();
-    std::vector<double> q(n), q_dot(n), q_ddot(n);
-    for (size_t i = 0; i < n; i++) {
-      q[i] = _start[i] + s * _change[i];
-      q_dot[i] = ds * _change[i];
-      q_ddot[i] = dds * _change[i];
-    }
-    const double bend = _bend + s * _body_change.hip_bend;
-    const BodyRates velocity{ds * _body_change.yaw, ds * _body_change.hip_height, ds * _body_change.hip_bend};
-    const BodyRates acceleration{dds * _body_change.yaw, dds * _body_change.hip_height,
-                                 dds * _body_change.hip_bend};
-    const BaseMotion base = shoulder_motion(_body, bend, velocity, acceleration, _lateral, _mirrored);
-    // Gravity in the arm's frame: the world's turned by the lean (as
-    // ArmController::gravity()).
-    const Eigen::Vector3d gravity(9.81 * std::sin(bend), -9.81 * std::cos(bend), 0.0);
-    return inverse_dynamics(_arm, q, q_dot, q_ddot, _links, _mass, gravity, base);
-  }
-
-private:
-  ArmModel _arm;
-  std::vector<LinkInertial> _links;
-  BodyGeometry _body;
-  double _mass;
-  double _lateral;
-  bool _mirrored;
-  double _bend;
-  BodyRates _body_change;
-  double _roll_change;
-  std::vector<double> _start;
-  std::vector<double> _change;
-};
-
 // Keeps the worst |torque| / limit seen in `loads`.
 void note_loads(const ArmConfig &config, const Eigen::VectorXd &tau, double t, MoveLoads &loads) {
   for (size_t i = 0; i < config.joints.size(); i++) {
@@ -230,6 +173,39 @@ void tighten(double change, double limit, double &path_limit) {
 }
 
 } // namespace
+
+StraightMove::StraightMove(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from,
+                           const BodyPose &to, double payload_mass, double shoulder_lateral, bool mirrored)
+    : _arm(to_arm_model(config)), _links(to_link_inertials(config)), _body(body), _mass(payload_mass),
+      _lateral(shoulder_lateral), _mirrored(mirrored), _bend(from.hip_bend),
+      _body_change{wrap_angle(to.yaw - from.yaw), to.hip_height - from.hip_height, to.hip_bend - from.hip_bend},
+      _roll_change(to.hand_roll - from.hand_roll) {
+  const size_t n = config.joints.size();
+  _start.assign(n, 0.0);
+  _change.assign(n, 0.0);
+  for (size_t i = 0; i < n; i++) {
+    _start[i] = i < from.arm.size() ? from.arm[i] : 0.0;
+    _change[i] = (i < from.arm.size() && i < to.arm.size()) ? to.arm[i] - from.arm[i] : 0.0;
+  }
+}
+
+Eigen::VectorXd StraightMove::torques(double s, double ds, double dds) const {
+  const size_t n = _start.size();
+  std::vector<double> q(n), q_dot(n), q_ddot(n);
+  for (size_t i = 0; i < n; i++) {
+    q[i] = _start[i] + s * _change[i];
+    q_dot[i] = ds * _change[i];
+    q_ddot[i] = dds * _change[i];
+  }
+  const double bend = _bend + s * _body_change.hip_bend;
+  const BodyRates velocity{ds * _body_change.yaw, ds * _body_change.hip_height, ds * _body_change.hip_bend};
+  const BodyRates acceleration{dds * _body_change.yaw, dds * _body_change.hip_height, dds * _body_change.hip_bend};
+  const BaseMotion base = shoulder_motion(_body, bend, velocity, acceleration, _lateral, _mirrored);
+  // Gravity in the arm's frame: the world's turned by the lean (as
+  // ArmController::gravity()).
+  const Eigen::Vector3d gravity(9.81 * std::sin(bend), -9.81 * std::cos(bend), 0.0);
+  return inverse_dynamics(_arm, q, q_dot, q_ddot, _links, _mass, gravity, base);
+}
 
 MoveLoads check_move_loads(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from,
                            const BodyPose &to, double duration, double payload_mass, double shoulder_lateral,
