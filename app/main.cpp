@@ -78,6 +78,7 @@ int main(int argc, char *argv[]) {
                                       "samples");
   const QCommandLineOption pickOption("pick", "Pick up object N (1-based, in creation order) at startup.", "N");
   const QCommandLineOption putOption("put", "After --pick, put the object down at x,z (meters).", "x,z");
+  const QCommandLineOption cellOption("cell", "Start the work cell (config/cells/conveyor_to_fixture.json) at startup.");
   const QCommandLineOption atOption("at", "Stop the --pick/--put motion this many seconds in (default: run it to the end).",
                                     "seconds");
   const QCommandLineOption sizeOption("size", "Window size, e.g. 1600x1000.", "WxH");
@@ -101,7 +102,7 @@ int main(int argc, char *argv[]) {
   const QCommandLineOption noWebcamOption("no-webcam",
                                           "Don't start webcam control at launch (it can still be turned on in the window).");
   parser.addOptions({poseOption, payloadOption, openHandOption, cameraOption, focusOption, screenshotOption,
-                     delayOption, scanOption, pickOption, putOption, atOption, sizeOption,
+                     delayOption, scanOption, pickOption, putOption, cellOption, atOption, sizeOption,
                      industrialOption, tableOption, addOption, bridgePortOption,
                      bridgeLanOption, noBridgeOption, recordDirOption, noRecordOption, noWebcamOption});
   parser.process(app);
@@ -165,6 +166,7 @@ int main(int argc, char *argv[]) {
     }
   }
   taskController.selectObject(-1);
+  taskController.setWorkCellPath(QStringLiteral(PROJECT_ROOT_DIR "/config/cells/conveyor_to_fixture.json"));
   // Scripted pick / put-down for screenshots: the motion is stepped
   // through directly (advance()), not played in real time, so the shot is
   // the same however fast the machine renders.
@@ -185,6 +187,14 @@ int main(int argc, char *argv[]) {
           remaining -= 1.0 / 60.0;
         }
       }
+    }
+  }
+
+  // The work cell runs live; with --at, stepped that far in first (for
+  // screenshots, like --pick).
+  if (parser.isSet(cellOption) && taskController.startWorkCell() && parser.isSet(atOption)) {
+    for (double t = parser.value(atOption).toDouble(); t > 0.0; t -= 1.0 / 60.0) {
+      taskController.advance(1.0 / 60.0);
     }
   }
 

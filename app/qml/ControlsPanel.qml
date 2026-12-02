@@ -158,6 +158,89 @@ Rectangle {
                 }
             }
 
+            // The factory scenario: the warehouse arm running a work cell's
+            // pick-and-place cycle over and over (TaskController.startWorkCell).
+            Rectangle {
+                id: cellCard
+                Layout.fillWidth: true
+                color: "#171a2b"
+                radius: 14
+                border.color: "#262a40"
+                border.width: 1
+                implicitHeight: cellColumn.implicitHeight + 16
+
+                readonly property string state: TaskController.cellState
+                readonly property bool running: state !== "idle"
+
+                ColumnLayout {
+                    id: cellColumn
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 6
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label { color: "white"; font.bold: true; text: "Work cell" }
+                        Item { Layout.fillWidth: true }
+                        Rectangle {
+                            implicitWidth: 8
+                            implicitHeight: 8
+                            radius: 4
+                            color: cellCard.state === "running" ? "#2ecc71"
+                                 : cellCard.state === "stopping" ? "#ffbf00" : "#4a4f66"
+                        }
+                        Label {
+                            color: "#7a8099"
+                            font.pixelSize: 11
+                            text: cellCard.state.toUpperCase()
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: TaskController.cellName !== ""
+                        wrapMode: Text.WordWrap
+                        color: "#c7cbd6"
+                        font.pixelSize: 12
+                        text: TaskController.cellName + " · takt " + TaskController.taktSeconds.toFixed(1) + " s · "
+                              + Math.round(100 * TaskController.speedOverride) + " % speed"
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: TaskController.cellName !== ""
+                        color: "#7a8099"
+                        font.pixelSize: 11
+                        text: TaskController.cycleCount + (TaskController.cycleCount === 1 ? " cycle" : " cycles")
+                              + (TaskController.cycleCount > 0
+                                 ? " · last " + TaskController.lastCycleSeconds.toFixed(2) + " s" : "")
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 5
+                        Button {
+                            Layout.fillWidth: true
+                            text: "Start"
+                            enabled: !cellCard.running && !TaskController.busy && TaskController.heldId < 0
+                            onClicked: TaskController.startWorkCell("")
+                        }
+                        Button {
+                            Layout.fillWidth: true
+                            text: "Cycle stop"
+                            enabled: cellCard.state === "running"
+                            onClicked: TaskController.stopWorkCell()
+                        }
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        wrapMode: Text.WordWrap
+                        color: "#7a8099"
+                        font.pixelSize: 11
+                        text: cellCard.running
+                              ? "Cycle stop finishes the part in hand. The Stop button stops at once."
+                              : "Moves a part from an infeed conveyor to a fixture, once per takt, with the warehouse arm."
+                    }
+                }
+            }
+
             // The scene is driven with the mouse; this card just says how,
             // and shows what's going on.
             Rectangle {
