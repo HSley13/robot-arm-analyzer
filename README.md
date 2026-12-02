@@ -103,6 +103,22 @@ A production cell's pick-and-place job, sized the way an engineer sizes an arm f
 
 In the app, the **Work cell** card (or `--cell`) builds the cell and runs it continuously in Dynamic mode, so the gauges show the live loads; a test checks they match the report's peak within 2 %. **Cycle stop** finishes the part in hand; **Stop** stops at once.
 
+### Reports like factory equipment (MQTT)
+
+Started with `--mqtt localhost`, the app publishes its telemetry over **MQTT**, the publish/subscribe protocol connected machines use to report to a plant's monitoring and its Unified Namespace. Topics live under `factory/cell1/robot1` (change it with `--mqtt-topic`); every message is a small JSON object with a millisecond timestamp:
+
+| Topic | When | What |
+|---|---|---|
+| `…/info` | on connecting, retained | the arm, its joints and their rated torques |
+| `…/state` | on change, retained | `RUNNING` / `STOPPING` / `IDLE`, health `OK` / `WARNING` / `FAULT`, the cell and its takt. **`OFFLINE`** is the connection's last will: the broker publishes it itself if the app vanishes |
+| `…/joints` | 10 × a second | each joint's angle, torque, rating, load % and level, the payload, static or dynamic |
+| `…/cycle` | after each cycle, retained | count, cycle time vs. takt, parts/h, each joint's peak and RMS load over that cycle |
+| `…/alarm` | on a level change | a joint raised to `WARNING` (60 % of rated) or `FAULT` (90 %), or `CLEARED`, with 2 points of hysteresis so a load sitting at a threshold doesn't chatter |
+
+A missing or lost broker is retried every 2 s and never stops the robot. `tools/dashboard/index.html` is a small live dashboard for these topics (MQTT over WebSockets, one HTML file): state and health, cycle count and time against the takt, parts per hour, a load bar per joint with the last cycle's peak marked, and the alarm log.
+
+MQTT fits this direction of traffic, one machine reporting to whoever listens. OPC UA, the other industrial standard, is the better fit when a PLC or SCADA system needs to read and write a machine's variables through a structured model; that is a possible next step.
+
 ---
 
 ## Where the AI is
@@ -326,15 +342,16 @@ Only the commands are recorded, no camera images. `--record-dir DIR` records som
 | **PyTorch · NumPy** | training the neural networks |
 | **MediaPipe · OpenCV** | webcam control: pose and hand tracking, camera and preview |
 | **Qt WebSockets** | the bridge that lets outside programs (the webcam control) drive the robot |
+| **Qt MQTT · Mosquitto · MQTT.js** | telemetry to the plant: joint loads, alarms, state and cycle reports, and the live dashboard |
 | **nlohmann/json** | robot configs and network weights |
-| **GoogleTest · unittest** | 443 unit and integration tests (C++ and Python) |
+| **GoogleTest · unittest** | 448 unit and integration tests (C++ and Python) |
 | **CMake** | build (with `qt_add_qml_module`) |
 
 ---
 
 ## Building and running
 
-Requires a C++17 compiler, CMake ≥ 3.21, Qt 6.5+ (Quick, Quick 3D, Quick Controls 2, Quick Dialogs 2), Eigen 3 and nlohmann-json.
+Requires a C++17 compiler, CMake ≥ 3.21, Qt 6.5+ (Quick, Quick 3D, Quick Controls 2, Quick Dialogs 2; optionally WebSockets for webcam control and MQTT for telemetry), Eigen 3 and nlohmann-json.
 
 ```bash
 cmake -B build -DCMAKE_PREFIX_PATH=/path/to/Qt    # e.g. /usr/local/Qt-6.10.0
@@ -355,6 +372,15 @@ Optional launch flags, mostly for reproducible scenes and screenshots:
 ./build/bin/robotarm_app --cell                                        # run the factory work cell
 ```
 
+Live telemetry and the dashboard (needs an MQTT broker, e.g. `brew install mosquitto`):
+
+```bash
+mosquitto -c tools/dashboard/mosquitto.conf                            # broker: 1883, and 9001 for browsers
+./build/bin/robotarm_app --cell --mqtt localhost                       # run the cell, publish telemetry
+open tools/dashboard/index.html                                        # the dashboard
+mosquitto_sub -t 'factory/#' -v                                        # or watch the raw messages
+```
+
 The work cell's report, without the app (`--json` for machine-readable output):
 
 ```bash
@@ -368,7 +394,7 @@ The work cell's report, without the app (`--json` for machine-readable output):
 ctest --test-dir build
 ```
 
-443 tests (381 C++ in 27 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing, work-cell cycles, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
+448 tests (386 C++ in 28 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing, work-cell cycles, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, the MQTT telemetry messages (topics, alarms and their hysteresis, cycle peak and RMS), starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
 
 ## Retraining the neural network
 
