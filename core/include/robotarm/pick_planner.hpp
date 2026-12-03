@@ -158,11 +158,6 @@ public:
 
   Eigen::VectorXd torques(double s, double ds, double dds) const;
 
-  // How far each degree of freedom moves, start to end.
-  const BodyRates &body_change() const { return _body_change; }
-  const std::vector<double> &arm_change() const { return _change; }
-  double roll_change() const { return _roll_change; }
-
 private:
   ArmModel _arm;
   std::vector<LinkInertial> _links;
@@ -170,11 +165,8 @@ private:
   double _mass;
   double _lateral;
   bool _mirrored;
-  double _bend;
-  BodyRates _body_change;
-  double _roll_change;
-  std::vector<double> _start;
-  std::vector<double> _change;
+  BodyPose _from;
+  BodyPose _to;
 };
 
 // The loads of one planned move, start to finish, while holding a
