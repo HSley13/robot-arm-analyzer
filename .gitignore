@@ -1,5 +1,6 @@
 # Build artifacts
 build/
+build-*/
 cmake-build-*/
 *.o
 *.obj
@@ -18,6 +19,9 @@ venv/
 # (see python/train_surrogate.py for the exact command); not source.
 python/data/
 archive/industrial_arm/python_data/
+
+# Your own CMake presets (e.g. where your Qt is) - see CMakePresets.json
+CMakeUserPresets.json
 
 # IDE / OS
 .DS_Store
