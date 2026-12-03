@@ -8,6 +8,8 @@
 #include <nlohmann/json.hpp>
 
 #include "robotarm/arm_config.hpp"
+#include "robotarm/clearance.hpp"
+#include "robotarm/move_path.hpp"
 #include "robotarm/pick_planner.hpp"
 #include "robotarm/time_optimal.hpp"
 
@@ -30,33 +32,45 @@ namespace robotarm {
 //     what its continuous rating is about; a motor that peaks fine can
 //     still overheat over a shift).
 //
-// Here a cycle is planned the way the app plans a pick-up - plan_grasp
-// finds the least-loaded whole-body pose for each point, every move is a
-// straight line between poses timed by time_optimal_move - and then run at
-// a speed override (as a real robot controller's: every move's timing
-// stretched by 1/override, the dwells unchanged) slow enough to just meet
-// the takt time.
+// Here a cycle is planned the way a robot programmer would set it up:
+// plan_grasp finds the least-loaded whole-body pose at each station; the
+// gripper comes down onto the part, and leaves, along a straight vertical
+// line (a linear move, MoveL - gripper_line_path) from a point above it;
+// between the stations the arm takes a joint move (MoveJ, the fastest way
+// round). Every move is timed by time_optimal_path, and checked all the
+// way along for clearance from both stations and the floor
+// (path_clearance). The cycle then runs at a speed override (as a real
+// robot controller's: every move's timing stretched by 1/override, the
+// dwells unchanged) slow enough to just meet the takt time.
 
-// One station: where on the floor, and the height of the surface the part
-// stands on. `kind` is only for showing it ("counter", "table").
+// One station: where on the floor, its size, and the height of the
+// surface the part stands on - a box from the floor up, for the clearance
+// checks. `kind` is only for showing it ("counter", "table").
 struct WorkStation {
   std::string name;
   std::string kind;
-  double x = 0.0;            // m, world (the 3D view's: +Y up, waist axis at the origin)
+  double x = 0.0;            // m, world (the 3D view's: +Y up, waist axis at the origin), its center
   double z = 0.0;            // m
+  double width = 0.0;        // m, along the world's X
+  double depth = 0.0;        // m, along Z
   double surface_height = 0; // m above the floor
+
+  Obstacle obstacle() const;
 };
 
 struct WorkCell {
   std::string name;
   std::string part_type = "box"; // for showing it
   double payload_kg = 2.0;
+  double part_width = 0.064;       // m, its footprint (square)
+  double part_height = 0.16;       // m
   double part_grip_height = 0.125; // m, where the gripper takes the part, above its base
   double gripper_reach = 0.075;    // m, the gripper fingers' center past the arm's flange
   double approach_height = 0.10;   // m, approached and left straight down / up from this far above
   double grip_seconds = 0.3;       // closing the gripper
   double release_seconds = 0.3;    // opening it
   double takt_seconds = 4.0;       // the line's rhythm: one part this often
+  double clearance = 0.01;         // m, the least gap the arm keeps from the stations and the floor
   WorkStation pick;
   WorkStation place;
 
@@ -70,14 +84,19 @@ struct WorkCell {
 WorkCell parse_work_cell(const nlohmann::json &document);
 WorkCell load_work_cell(const std::filesystem::path &path);
 
-// One step of the cycle: a move (timing.duration() > 0) or holding still
-// at `from` == `to` for hold_seconds (closing / opening the gripper).
-// `payload_kg` is what the gripper holds during it.
+// One step of the cycle: a move along `path` (timing.duration() > 0) or
+// holding still at `from` == `to` for hold_seconds (closing / opening the
+// gripper). `payload_kg` is what the gripper holds during it; `linear`
+// says the gripper travels a straight line (MoveL) rather than the joints
+// (MoveJ); `clearance` is how close it comes to the stations and floor.
 struct CycleStep {
   std::string name;
   BodyPose from;
   BodyPose to;
   double payload_kg = 0.0;
+  MovePath path;
+  bool linear = false;
+  PathClearance clearance;
   PathTiming timing;
   double hold_seconds = 0.0;
   bool grips = false;    // the part is taken at the end of this step
@@ -87,9 +106,13 @@ struct CycleStep {
 // The cycle, as a loop from above the pick station back to it:
 //   down to pick -> grip -> lift -> transfer -> down to place -> release
 //   -> up from place -> return.
-// Every move as fast as time_optimal_move allows (under `load_limit` of
+// The moves at the stations are linear (straight up and down) where the
+// arm allows it - a three-joint planar arm - and joint moves otherwise.
+// Every move as fast as time_optimal_path allows (under `load_limit` of
 // each joint's torque limit, within the motion limits). ok false, and
-// `reason` says why, if a station is out of reach or a move impossible.
+// `reason` says why, if a station is out of reach, a move impossible, or
+// one would bring the arm closer than the cell's clearance to a station or
+// the floor (or put the part into one).
 struct CyclePlan {
   bool ok = false;
   std::string reason;

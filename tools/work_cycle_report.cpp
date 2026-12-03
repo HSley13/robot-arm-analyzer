@@ -105,6 +105,16 @@ int main(int argc, char **argv) {
     report["speed_override"] = speed;
     report["parts_per_hour"] = 3600.0 / (speed > 0.0 ? cell.takt_seconds : plan.fastest_seconds());
     report["max_payload_kg_at_takt"] = heaviest;
+    for (const CycleStep &step : plan.steps) {
+      nlohmann::json entry = {{"step", step.name},
+                              {"seconds_full_speed", step.hold_seconds > 0.0 ? step.hold_seconds : step.timing.duration()}};
+      if (step.hold_seconds <= 0.0) {
+        entry["move"] = step.linear ? "MoveL" : "MoveJ";
+        entry["arm_clearance_mm"] = 1000.0 * step.clearance.arm.gap;
+        entry["closest"] = step.clearance.arm.what + " to " + step.clearance.arm.obstacle;
+      }
+      report["steps"].push_back(entry);
+    }
     for (size_t i = 0; i < config.joints.size(); i++) {
       const JointCycleLoad &joint = at_takt.joints[i];
       report["joints"].push_back({{"joint", joint_label(config, i)},
@@ -134,11 +144,17 @@ int main(int argc, char **argv) {
                 plan.fastest_seconds() - cell.takt_seconds);
   }
 
-  std::printf("Steps (full speed):");
+  std::printf("%-15s %-6s %9s   %s\n", "Step", "Move", "Time", "Closest approach (arm)");
   for (const CycleStep &step : plan.steps) {
-    std::printf("  %s %.2f s", step.name.c_str(), step.hold_seconds > 0.0 ? step.hold_seconds : step.timing.duration());
+    if (step.hold_seconds > 0.0) {
+      std::printf("%-15s %-6s %7.2f s\n", step.name.c_str(), "hold", step.hold_seconds);
+      continue;
+    }
+    std::printf("%-15s %-6s %7.2f s   %3.0f mm: %s to %s\n", step.name.c_str(), step.linear ? "MoveL" : "MoveJ",
+                step.timing.duration(), 1000.0 * step.clearance.arm.gap, step.clearance.arm.what.c_str(),
+                step.clearance.arm.obstacle.c_str());
   }
-  std::printf("\n\n");
+  std::printf("(times at full speed; MoveL = the gripper on a straight line, MoveJ = a joint move)\n\n");
 
   std::printf("%-9s %7s   %-19s %-19s %-15s %s\n", "", "Rated", speed > 0.0 ? "Peak (at takt)" : "Peak",
               speed > 0.0 ? "RMS (at takt)" : "RMS", "Peak during", "Peak at full speed");

@@ -9,6 +9,7 @@
 #include "hand_controller.hpp"
 #include "robotarm/arm_config.hpp"
 #include "robotarm/pick_planner.hpp"
+#include "robotarm/units.hpp"
 #include "robotarm/work_cycle.hpp"
 #include "task_controller.hpp"
 
@@ -1087,4 +1088,37 @@ TEST(WorkCell, ABadCellFileIsRefusedAndNothingChanges) {
   EXPECT_NE(rig.task.status().indexOf("Can't load the work cell"), -1) << rig.task.status().toStdString();
   EXPECT_EQ(rig.task.cellState(), QString("idle"));
   EXPECT_EQ(rig.task.tables().size(), tables);
+}
+
+TEST(WorkCell, TheLiveGripperComesStraightDownOntoThePart) {
+  // As the app plays the cycle, frame by frame: wherever the gripper is in
+  // the column above the pick point, it's on its vertical line.
+  Rig rig;
+  ASSERT_TRUE(rig.task.startWorkCell(kCellPath)) << rig.task.status().toStdString();
+  const robotarm::ArmConfig config = robotarm::to_warehouse_arm(
+      robotarm::load_arm_config(std::string(PROJECT_ROOT_DIR) + "/config/humanoid_arm.json"));
+  const robotarm::WorkCell cell = robotarm::load_work_cell(kCellPath.toStdString());
+  const Eigen::Vector3d pick = cell.pick_point();
+
+  int in_column = 0;
+  double sideways = 0.0;
+  for (int frame = 0; frame < 120 * 15 && rig.task.cycleCount() < 1; frame++) {
+    rig.task.advance(1.0 / 120.0);
+    robotarm::BodyPose pose;
+    pose.yaw = rig.task.waistYawDegrees() * robotarm::kPi / 180.0;
+    pose.hip_height = rig.task.hipHeight();
+    pose.hip_bend = rig.task.hipBendDegrees() * robotarm::kPi / 180.0;
+    for (const QVariant &degrees : rig.arm.jointAnglesDegrees()) {
+      pose.arm.push_back(degrees.toDouble() * robotarm::kPi / 180.0);
+    }
+    const Eigen::Vector3d grip =
+        robotarm::grip_point_in_world(config, robotarm::BodyGeometry(), pose, 0.0, cell.gripper_reach);
+    const double off = std::hypot(grip.x() - pick.x(), grip.z() - pick.z());
+    if (off < 0.02 && grip.y() < pick.y() + cell.approach_height - 0.005) {
+      in_column++;
+      sideways = std::max(sideways, off);
+    }
+  }
+  EXPECT_GT(in_column, 20); // down and up again, a few dozen frames
+  EXPECT_LT(sideways, 0.001);
 }
