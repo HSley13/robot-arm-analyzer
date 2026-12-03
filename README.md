@@ -1,5 +1,7 @@
 # Humanoid Arm Load Analyzer
 
+[![CI](https://github.com/HSley13/robot-arm-analyzer/actions/workflows/ci.yml/badge.svg)](https://github.com/HSley13/robot-arm-analyzer/actions/workflows/ci.yml)
+
 **Can this robot hold that weight, in that pose, without overloading a joint, and can it go and pick the object up?**
 
 A humanoid robot on a mobile lift base, simulated in real time. You put objects on the floor and on tables, drag the robot around with the mouse (or **move it with your own arm through the webcam**), and ask it to pick things up. Every joint's load is computed live: by an exact physics engine, or by a **neural network trained to imitate it**.
@@ -371,6 +373,20 @@ cmake --build build
 ./build/bin/robotarm_app
 ```
 
+It builds optimized by default (`RelWithDebInfo`): the planner and the tests are many times slower unoptimized. `-DCMAKE_BUILD_TYPE=Debug` gives a debug build. CMake presets do the same:
+
+| Preset | What | Folder |
+|---|---|---|
+| `default` | app and core, optimized | `build/` |
+| `debug` | app and core, unoptimized | `build-debug/` |
+| `core` | the physics core, `work_cycle_report` and their tests, **no Qt needed** (`-DROBOTARM_BUILD_APP=OFF`) | `build-core/` |
+
+```bash
+cmake --preset core && cmake --build --preset core && ctest --preset core
+```
+
+Presets don't know where your Qt is: set `CMAKE_PREFIX_PATH` in the environment, or put it in a `CMakeUserPresets.json` (git-ignored) whose preset inherits `default`.
+
 On macOS with Homebrew this works even if Homebrew also has a different Qt installed, and from folders whose path contains spaces. The build includes workarounds for both.
 
 Optional launch flags, mostly for reproducible scenes and screenshots:
@@ -405,6 +421,8 @@ The work cell's report, without the app (`--json` for machine-readable output):
 ```bash
 ctest --test-dir build
 ```
+
+GitHub Actions runs them on every push to `main` and every pull request: the core and its tests on Linux without Qt, and everything on macOS with Homebrew's Qt (`.github/workflows/ci.yml`).
 
 460 tests (398 C++ in 30 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing, linear (MoveL) paths, clearance checks, work-cell cycles, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, the MQTT telemetry messages (topics, alarms and their hysteresis, cycle peak and RMS), starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
 

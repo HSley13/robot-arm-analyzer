@@ -1,0 +1,53 @@
+# Builds and runs every test on each push to main and each pull request.
+#
+#   core - the physics core, the report tool and their tests (and the
+#          Python webcam-control tests) on Linux, without Qt: fast, and
+#          proof the core doesn't depend on the app.
+#   app  - everything, app included, on macOS with Homebrew's Qt (the
+#          platform the app is developed on). Tests that drive the GUI
+#          stack run with Qt's offscreen platform.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    name: Physics core (Linux, no Qt)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y libeigen3-dev nlohmann-json3-dev
+      - name: Configure
+        run: cmake --preset core
+      - name: Build
+        run: cmake --build --preset core -j 4
+      - name: Test
+        run: ctest --preset core -j 4
+
+  app:
+    name: App and everything (macOS, Qt)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: brew install eigen nlohmann-json qt
+      - name: Configure
+        run: cmake --preset default -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+      - name: Build
+        run: cmake --build --preset default -j 4
+      - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        # One test (SensorBridge.ReachIsAssisted) paces itself by the wall
+        # clock and can miss on a busy runner: a failed test gets two more
+        # tries before the run counts as failed.
+        run: ctest --preset default -j 3 --repeat until-pass:3

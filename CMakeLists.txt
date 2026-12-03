@@ -5,6 +5,18 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Optimized by default: the planner's time-optimal timing and the test
+# suite are many times slower unoptimized. Configure with
+# -DCMAKE_BUILD_TYPE=Debug (or the "debug" preset) to step through code.
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+  set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
+endif()
+
+# The physics core, the report tool and their tests need only Eigen and
+# nlohmann-json; the app (and its tests) also need Qt. OFF builds without it.
+option(ROBOTARM_BUILD_APP "Build the Qt app and its tests" ON)
+
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib")
@@ -34,7 +46,9 @@ FetchContent_MakeAvailable(googletest)
 add_subdirectory(core)
 add_subdirectory(ml)
 add_subdirectory(tools)
-add_subdirectory(app)
+if(ROBOTARM_BUILD_APP)
+  add_subdirectory(app)
+endif()
 
 enable_testing()
 add_subdirectory(tests)
