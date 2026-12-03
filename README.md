@@ -87,18 +87,30 @@ Ten kinds of objects: bottle, can, mug, box, book, ball, traffic cone, potted pl
 
 ### A factory work cell
 
-A production cell's pick-and-place job, sized the way an engineer sizes an arm for one. The shipped cell (`config/cells/conveyor_to_fixture.json`) has the warehouse arm take a **2 kg box** from an infeed conveyor (0.92 m high) and set it in a fixture (0.72 m high) a quarter turn away, **one part every 5 s** (the line's takt time). Every move is planned and timed like a pick-up (least-loaded poses, time-optimal timing), then the whole cycle runs at the speed override that just meets the takt, as a robot controller's override would.
+A production cell's pick-and-place job, sized the way an engineer sizes an arm for one. The shipped cell (`config/cells/conveyor_to_fixture.json`) has the warehouse arm take a **2 kg box** from an infeed conveyor (0.92 m high) and set it in a fixture (0.72 m high) a quarter turn away, **one part every 5 s** (the line's takt time). It's programmed the way a robot programmer would set it up:
+
+- **At the stations, linear moves (MoveL):** the gripper comes straight down onto the part from 10 cm above, and leaves straight up, the arm alone moving. A joint move between the same two poses would bow the gripper sideways (1.8 cm in an earlier version of this cell, against about 2.3 cm of finger clearance around the box). The joints follow exact inverse kinematics along the line; tests check the gripper stays within half a millimetre of it, in the plan and in the running app.
+- **Between the stations, joint moves (MoveJ):** every joint in proportion, the fastest way round.
+- **Every move is checked for clearance all the way along**, not just at its ends: the links and gripper as capsules, the carried part as a box, against both stations and the floor. A cell whose moves would come within 1 cm is refused, with the reason.
+- **Every move is timed time-optimally** (the solver works on curved paths too), then the whole cycle runs at the speed override that just meets the takt, as a robot controller's override would.
 
 `work_cycle_report` prints what the cycle asks of each joint (simulated, from the model's dynamics):
 
 | Joint | Rated | Peak (at takt) | RMS over the cycle | Peak during |
 |---|---|---|---|---|
-| Joint 1 | 90 N·m | 32.4 N·m · **36 %** | 20.7 N·m · 23 % | down to place |
-| Joint 2 | 45 N·m | 14.1 N·m · **31 %** | 7.7 N·m · 17 % | down to place |
+| Joint 1 | 90 N·m | 35.1 N·m · **39 %** | 20.2 N·m · 22 % | lift |
+| Joint 2 | 45 N·m | 13.3 N·m · **30 %** | 7.6 N·m · 17 % | lift |
 | Joint 3 | 12 N·m | 0.6 N·m · 5 % | 0.2 N·m · 2 % | transfer |
 
-- **Cycle:** fastest 4.60 s (moves 4.00 s + gripper 0.60 s); at the 5 s takt it runs at 91 % speed, 720 parts/h. The waist's quarter turn (1.1 s each way) is the longest step: here the motion limits set the pace, not the torques.
-- **Heaviest part that keeps the takt:** 5.0 kg. Heavier, the joints' 90 % limit slows the moves until the cycle misses 5 s.
+| Step | Move | Time (full speed) | Closest approach |
+|---|---|---|---|
+| down to pick / lift | MoveL | 0.42 s each | 75 mm (gripper to the conveyor) |
+| transfer / return | MoveJ | 1.12 s each | 105 mm |
+| down to place / up from place | MoveL | 0.36 s each | 75 mm (gripper to the fixture) |
+| grip / release | hold | 0.30 s each | |
+
+- **Cycle:** fastest 4.39 s (moves 3.79 s + gripper 0.60 s); at the 5 s takt it runs at 86 % speed, 720 parts/h. The waist's quarter turn (1.1 s each way) is the longest step: here the motion limits set the pace, not the torques.
+- **Heaviest part that keeps the takt:** 4.3 kg. Heavier, the joints' 90 % limit slows the moves until the cycle misses 5 s.
 - **Why two numbers per joint:** the peak has to stay under what the drive can deliver at any instant. The RMS is the heat the motor must shed over a shift, which is what a continuous rating covers; a motor can pass on peak and still overheat. (The model has one rating per joint, used for both.)
 
 In the app, the **Work cell** card (or `--cell`) builds the cell and runs it continuously in Dynamic mode, so the gauges show the live loads; a test checks they match the report's peak within 2 %. **Cycle stop** finishes the part in hand; **Stop** stops at once.
@@ -344,7 +356,7 @@ Only the commands are recorded, no camera images. `--record-dir DIR` records som
 | **Qt WebSockets** | the bridge that lets outside programs (the webcam control) drive the robot |
 | **Qt MQTT · Mosquitto · MQTT.js** | telemetry to the plant: joint loads, alarms, state and cycle reports, and the live dashboard |
 | **nlohmann/json** | robot configs and network weights |
-| **GoogleTest · unittest** | 448 unit and integration tests (C++ and Python) |
+| **GoogleTest · unittest** | 460 unit and integration tests (C++ and Python) |
 | **CMake** | build (with `qt_add_qml_module`) |
 
 ---
@@ -394,7 +406,7 @@ The work cell's report, without the app (`--json` for machine-readable output):
 ctest --test-dir build
 ```
 
-448 tests (386 C++ in 28 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing, work-cell cycles, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, the MQTT telemetry messages (topics, alarms and their hysteresis, cycle peak and RMS), starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
+460 tests (398 C++ in 30 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing, linear (MoveL) paths, clearance checks, work-cell cycles, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, the MQTT telemetry messages (topics, alarms and their hysteresis, cycle peak and RMS), starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
 
 ## Retraining the neural network
 
