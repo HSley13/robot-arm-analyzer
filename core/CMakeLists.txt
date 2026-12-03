@@ -17,6 +17,7 @@ add_library(robotarm_core
     src/pick_planner.cpp
     src/work_cycle.cpp
     src/move_path.cpp
+    src/clearance.cpp
     src/intent.cpp
 )
 

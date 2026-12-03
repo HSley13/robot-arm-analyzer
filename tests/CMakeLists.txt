@@ -165,3 +165,9 @@ target_link_libraries(move_path_tests PRIVATE robotarm_core gtest_main)
 target_compile_definitions(move_path_tests PRIVATE PROJECT_ROOT_DIR="${CMAKE_SOURCE_DIR}")
 
 add_test(NAME move_path_tests COMMAND move_path_tests)
+
+add_executable(clearance_tests clearance_test.cpp)
+target_link_libraries(clearance_tests PRIVATE robotarm_core gtest_main)
+target_compile_definitions(clearance_tests PRIVATE PROJECT_ROOT_DIR="${CMAKE_SOURCE_DIR}")
+
+add_test(NAME clearance_tests COMMAND clearance_tests)
