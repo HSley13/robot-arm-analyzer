@@ -1280,13 +1280,19 @@ std::optional<PathTiming> TaskController::heldMoveTiming(const BodyPose &from, c
 }
 
 void TaskController::queue(const BodyPose &target, double duration, std::function<void()> on_arrive) {
-  _steps.push_back({target, duration, std::move(on_arrive), std::nullopt});
+  _steps.push_back({target, duration, std::move(on_arrive), std::nullopt, std::nullopt});
   startTicker();
   emit stateChanged();
 }
 
 void TaskController::queue(const BodyPose &target, const PathTiming &timing, std::function<void()> on_arrive) {
-  _steps.push_back({target, timing.duration(), std::move(on_arrive), timing});
+  _steps.push_back({target, timing.duration(), std::move(on_arrive), timing, std::nullopt});
+  startTicker();
+  emit stateChanged();
+}
+
+void TaskController::queue(const MovePath &path, const PathTiming &timing, std::function<void()> on_arrive) {
+  _steps.push_back({path.end(), timing.duration(), std::move(on_arrive), timing, path});
   startTicker();
   emit stateChanged();
 }
@@ -1550,6 +1556,17 @@ bool TaskController::startWorkCell(const QString &path) {
     if (addTable(QString::fromStdString(station->kind), station->x, station->z) < 0) {
       return false;
     }
+    const Table &table = _tables.back();
+    if (std::abs(table.width - station->width) > 0.01 || std::abs(table.depth - station->depth) > 0.01) {
+      setStatus(QStringLiteral("A %1 is %2 x %3 m, the cell's %4 is %5 x %6 m")
+                    .arg(table.kind)
+                    .arg(table.width, 0, 'f', 2)
+                    .arg(table.depth, 0, 'f', 2)
+                    .arg(QString::fromStdString(station->name))
+                    .arg(station->width, 0, 'f', 2)
+                    .arg(station->depth, 0, 'f', 2));
+      return false;
+    }
     const double surface = supportHeightAt(station->x, station->z, footprint);
     if (std::abs(surface - station->surface_height) > 0.01) {
       setStatus(QStringLiteral("The %1's surface is %2 m high here, the cell says %3 m")
@@ -1627,7 +1644,7 @@ void TaskController::queueCycle() {
     if (step.hold_seconds > 0.0) {
       queue(step.to, step.hold_seconds, std::move(on_arrive));
     } else {
-      queue(step.to, slowed(step.timing, _cellSpeed), std::move(on_arrive));
+      queue(step.path, slowed(step.timing, _cellSpeed), std::move(on_arrive));
     }
   }
 }
@@ -1711,26 +1728,42 @@ void TaskController::runSteps(double seconds) {
       accel = step.duration > 0.0 ? easing.dds / (step.duration * step.duration) : 0.0;
     }
 
-    BodyPose pose;
-    pose.yaw = _stepStart.yaw + s * wrap(step.target.yaw - _stepStart.yaw);
-    pose.hip_height = _stepStart.hip_height + s * (step.target.hip_height - _stepStart.hip_height);
-    pose.hip_bend = _stepStart.hip_bend + s * (step.target.hip_bend - _stepStart.hip_bend);
-    pose.hand_roll = _stepStart.hand_roll + s * (step.target.hand_roll - _stepStart.hand_roll);
-    pose.arm = _stepStart.arm;
-    for (size_t i = 0; i < std::min(pose.arm.size(), step.target.arm.size()); i++) {
-      pose.arm[i] = _stepStart.arm[i] + s * (step.target.arm[i] - _stepStart.arm[i]);
+    if (step.path) {
+      // Along its own path (a linear move's curving joints): the pose
+      // there, and its rates from the path's slope and bend.
+      const PathPoint point = step.path->at(s);
+      const BodyRates &v = point.body_velocity;
+      const BodyRates &a = point.body_acceleration;
+      _bodyVelocity = {rate * v.yaw, rate * v.hip_height, rate * v.hip_bend};
+      _bodyAcceleration = {accel * v.yaw + rate * rate * a.yaw, accel * v.hip_height + rate * rate * a.hip_height,
+                           accel * v.hip_bend + rate * rate * a.hip_bend};
+      for (size_t i = 0; i < std::min(point.arm_velocity.size(), _armVelocity.size()); i++) {
+        _armVelocity[i] = rate * point.arm_velocity[i];
+        _armAcceleration[i] = accel * point.arm_velocity[i] + rate * rate * point.arm_acceleration[i];
+      }
+      applyPose(point.pose);
+    } else {
+      BodyPose pose;
+      pose.yaw = _stepStart.yaw + s * wrap(step.target.yaw - _stepStart.yaw);
+      pose.hip_height = _stepStart.hip_height + s * (step.target.hip_height - _stepStart.hip_height);
+      pose.hip_bend = _stepStart.hip_bend + s * (step.target.hip_bend - _stepStart.hip_bend);
+      pose.hand_roll = _stepStart.hand_roll + s * (step.target.hand_roll - _stepStart.hand_roll);
+      pose.arm = _stepStart.arm;
+      for (size_t i = 0; i < std::min(pose.arm.size(), step.target.arm.size()); i++) {
+        pose.arm[i] = _stepStart.arm[i] + s * (step.target.arm[i] - _stepStart.arm[i]);
+      }
+      const double yaw_change = wrap(step.target.yaw - _stepStart.yaw);
+      const double lift_change = step.target.hip_height - _stepStart.hip_height;
+      const double bend_change = step.target.hip_bend - _stepStart.hip_bend;
+      _bodyVelocity = {rate * yaw_change, rate * lift_change, rate * bend_change};
+      _bodyAcceleration = {accel * yaw_change, accel * lift_change, accel * bend_change};
+      for (size_t i = 0; i < std::min({pose.arm.size(), step.target.arm.size(), _armVelocity.size()}); i++) {
+        const double change = step.target.arm[i] - _stepStart.arm[i];
+        _armVelocity[i] = rate * change;
+        _armAcceleration[i] = accel * change;
+      }
+      applyPose(pose);
     }
-    const double yaw_change = wrap(step.target.yaw - _stepStart.yaw);
-    const double lift_change = step.target.hip_height - _stepStart.hip_height;
-    const double bend_change = step.target.hip_bend - _stepStart.hip_bend;
-    _bodyVelocity = {rate * yaw_change, rate * lift_change, rate * bend_change};
-    _bodyAcceleration = {accel * yaw_change, accel * lift_change, accel * bend_change};
-    for (size_t i = 0; i < std::min({pose.arm.size(), step.target.arm.size(), _armVelocity.size()}); i++) {
-      const double change = step.target.arm[i] - _stepStart.arm[i];
-      _armVelocity[i] = rate * change;
-      _armAcceleration[i] = accel * change;
-    }
-    applyPose(pose);
 
     if (u >= 1.0) {
       std::function<void()> on_arrive = std::move(step.on_arrive);

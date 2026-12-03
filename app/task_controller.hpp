@@ -378,6 +378,9 @@ private:
     // Played along this time-optimal timing (held moves) instead of the
     // minimum-jerk profile; `duration` is its duration().
     std::optional<PathTiming> timing;
+    // Along this path (a linear move) instead of in a straight line from
+    // wherever the step starts to `target` - with a timing.
+    std::optional<MovePath> path;
   };
 
   // One hand's live target, for which arm steers the body (reachLeft):
@@ -501,6 +504,7 @@ private:
   void setStatus(const QString &status);
   void queue(const BodyPose &target, double duration, std::function<void()> on_arrive = {});
   void queue(const BodyPose &target, const PathTiming &timing, std::function<void()> on_arrive = {});
+  void queue(const MovePath &path, const PathTiming &timing, std::function<void()> on_arrive = {});
   // Queues one cycle of the work cell's plan.
   void queueCycle();
   // The cell's part, its grip and release (in its plan's steps).
