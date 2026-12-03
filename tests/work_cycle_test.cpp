@@ -45,9 +45,10 @@ TEST(WorkCell, LoadsTheShippedCell) {
 }
 
 TEST(WorkCell, AMissingFieldIsNamed) {
-  nlohmann::json document = {{"part", {{"mass_kg", 1.0}}},
-                             {"takt_seconds", 3.0},
-                             {"stations", {{"pick", {{"x", 0.5}, {"z", 0.3}, {"surface_height", 0.9}}}}}};
+  const nlohmann::json pick = {{"x", 0.5}, {"z", 0.3}, {"width", 0.4}, {"depth", 0.4}, {"surface_height", 0.9}};
+  const nlohmann::json document = {{"part", {{"mass_kg", 1.0}, {"width", 0.05}, {"height", 0.1}}},
+                                   {"takt_seconds", 3.0},
+                                   {"stations", {{"pick", pick}}}};
   try {
     robotarm::parse_work_cell(document);
     FAIL() << "a cell without a place station parsed";
@@ -84,9 +85,12 @@ TEST(WorkCycle, PutsTheGripperOnTheStationsAndClosesTheLoop) {
   // And the cycle ends where it starts, ready for the next part.
   const robotarm::BodyPose &first = plan.steps.front().from;
   const robotarm::BodyPose &last = plan.steps.back().to;
-  EXPECT_DOUBLE_EQ(first.yaw, last.yaw);
-  EXPECT_DOUBLE_EQ(first.hip_height, last.hip_height);
-  EXPECT_EQ(first.arm, last.arm);
+  EXPECT_NEAR(first.yaw, last.yaw, 1e-12);
+  EXPECT_NEAR(first.hip_height, last.hip_height, 1e-12);
+  ASSERT_EQ(first.arm.size(), last.arm.size());
+  for (size_t i = 0; i < first.arm.size(); i++) {
+    EXPECT_NEAR(first.arm[i], last.arm[i], 1e-12);
+  }
 }
 
 TEST(WorkCycle, TheSpeedOverrideMeetsTheTaktExactly) {
@@ -142,4 +146,53 @@ TEST(WorkCycle, TheHeaviestPartIsTheEdgeOfKeepingUp) {
   EXPECT_LE(at_edge.fastest_seconds(), cell.takt_seconds);
   const CyclePlan past_it = robotarm::plan_work_cycle(config, BodyGeometry(), cell, heaviest + 0.1);
   EXPECT_FALSE(past_it.ok && past_it.fastest_seconds() <= cell.takt_seconds);
+}
+
+TEST(WorkCycle, TheGripperGoesStraightUpAndDownAtTheStations) {
+  // Linear moves at the stations, keeping the gripper on the vertical
+  // line through the part; joint moves between them.
+  const ArmConfig config = warehouse_arm();
+  const WorkCell cell = shipped_cell();
+  const CyclePlan plan = robotarm::plan_work_cycle(config, BodyGeometry(), cell, cell.payload_kg);
+  ASSERT_TRUE(plan.ok) << plan.reason;
+  for (const robotarm::CycleStep &step : plan.steps) {
+    if (step.hold_seconds > 0.0) {
+      continue;
+    }
+    const bool at_a_station = step.name != "transfer" && step.name != "return";
+    EXPECT_EQ(step.linear, at_a_station) << step.name;
+    if (!at_a_station) {
+      continue;
+    }
+    const Eigen::Vector3d start = robotarm::grip_point_in_world(config, BodyGeometry(), step.from, 0.0, cell.gripper_reach);
+    double sideways = 0.0;
+    for (int i = 0; i <= 200; i++) {
+      const Eigen::Vector3d point = robotarm::grip_point_in_world(config, BodyGeometry(), step.path.at(i / 200.0).pose,
+                                                                  0.0, cell.gripper_reach);
+      sideways = std::max(sideways, std::hypot(point.x() - start.x(), point.z() - start.z()));
+    }
+    EXPECT_LT(sideways, 0.0005) << step.name; // half a millimetre
+  }
+}
+
+TEST(WorkCycle, EveryMoveKeepsItsClearance) {
+  const ArmConfig config = warehouse_arm();
+  const WorkCell cell = shipped_cell();
+  const CyclePlan plan = robotarm::plan_work_cycle(config, BodyGeometry(), cell, cell.payload_kg);
+  ASSERT_TRUE(plan.ok) << plan.reason;
+  for (const robotarm::CycleStep &step : plan.steps) {
+    if (step.hold_seconds > 0.0) {
+      continue;
+    }
+    EXPECT_GE(step.clearance.arm.gap, cell.clearance) << step.name << ": " << step.clearance.arm.what;
+    EXPECT_GE(step.clearance.part.gap, -0.002) << step.name; // a part being set down touches its surface
+  }
+}
+
+TEST(WorkCycle, RefusesACellItCantKeepClearOf) {
+  WorkCell cell = shipped_cell();
+  cell.clearance = 0.5; // half a metre from everything: the gripper can't reach a part like that
+  const CyclePlan plan = robotarm::plan_work_cycle(warehouse_arm(), BodyGeometry(), cell, cell.payload_kg);
+  EXPECT_FALSE(plan.ok);
+  EXPECT_NE(plan.reason.find("too close to"), std::string::npos) << plan.reason;
 }

@@ -128,6 +128,11 @@ MovePath straight_path(const BodyPose &from, const BodyPose &to, int segments) {
     grid.push_back(s);
     points.push_back(straight_path_point(from, to, s));
   }
+  // Exactly at the end pose (s * change can miss it by a rounding error).
+  points.back().pose.arm = to.arm;
+  points.back().pose.hip_height = to.hip_height;
+  points.back().pose.hip_bend = to.hip_bend;
+  points.back().pose.hand_roll = to.hand_roll;
   return MovePath(std::move(grid), std::move(points));
 }
 

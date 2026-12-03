@@ -1,11 +1,12 @@
 {
   "name": "Conveyor to fixture",
-  "part": { "type": "box", "mass_kg": 2.0, "grip_height": 0.125 },
+  "part": { "type": "box", "mass_kg": 2.0, "width": 0.064, "height": 0.16, "grip_height": 0.125 },
   "gripper": { "reach": 0.075, "grip_seconds": 0.3, "release_seconds": 0.3 },
   "approach_height": 0.10,
+  "clearance": 0.01,
   "takt_seconds": 5.0,
   "stations": {
-    "pick": { "name": "infeed conveyor", "kind": "counter", "x": 0.55, "z": 0.45, "surface_height": 0.92 },
-    "place": { "name": "fixture", "kind": "table", "x": 0.50, "z": -0.50, "surface_height": 0.72 }
+    "pick": { "name": "infeed conveyor", "kind": "counter", "x": 0.55, "z": 0.45, "width": 0.42, "depth": 0.60, "surface_height": 0.92 },
+    "place": { "name": "fixture", "kind": "table", "x": 0.50, "z": -0.50, "width": 0.50, "depth": 0.45, "surface_height": 0.72 }
   }
 }

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 
 #include "robotarm/units.hpp"
@@ -50,7 +51,12 @@ WorkStation parse_station(const nlohmann::json &stations, const std::string &rol
   result.kind = text_or(station, "kind", where, "table");
   result.x = number(station, "x", where);
   result.z = number(station, "z", where);
+  result.width = number(station, "width", where);
+  result.depth = number(station, "depth", where);
   result.surface_height = number(station, "surface_height", where);
+  if (result.width <= 0.0 || result.depth <= 0.0) {
+    throw std::runtime_error("work cell: " + where + " needs a positive width and depth");
+  }
   return result;
 }
 
@@ -77,6 +83,10 @@ double step_seconds(const CycleStep &step, double speed) {
 
 } // namespace
 
+Obstacle WorkStation::obstacle() const {
+  return {"the " + name, {x - width / 2.0, 0.0, z - depth / 2.0}, {x + width / 2.0, surface_height, z + depth / 2.0}};
+}
+
 Eigen::Vector3d WorkCell::pick_point() const {
   return {pick.x, pick.surface_height + part_grip_height, pick.z};
 }
@@ -91,6 +101,8 @@ WorkCell parse_work_cell(const nlohmann::json &document) {
   const nlohmann::json &part = field(document, "part", "the cell");
   cell.part_type = text_or(part, "type", "'part'", cell.part_type);
   cell.payload_kg = number(part, "mass_kg", "'part'");
+  cell.part_width = number(part, "width", "'part'");
+  cell.part_height = number(part, "height", "'part'");
   cell.part_grip_height = number_or(part, "grip_height", "'part'", cell.part_grip_height);
   if (document.contains("gripper")) {
     const nlohmann::json &gripper = document.at("gripper");
@@ -99,6 +111,7 @@ WorkCell parse_work_cell(const nlohmann::json &document) {
     cell.release_seconds = number_or(gripper, "release_seconds", "'gripper'", cell.release_seconds);
   }
   cell.approach_height = number_or(document, "approach_height", "the cell", cell.approach_height);
+  cell.clearance = number_or(document, "clearance", "the cell", cell.clearance);
   cell.takt_seconds = number(document, "takt_seconds", "the cell");
   const nlohmann::json &stations = field(document, "stations", "the cell");
   cell.pick = parse_station(stations, "pick");
@@ -143,27 +156,74 @@ CyclePlan plan_work_cycle(const ArmConfig &config, const BodyGeometry &body, con
     }
     return result.ok;
   };
+  // Each station's pose first; then straight up from it, the arm alone,
+  // to where the gripper approaches from (a linear move) - or, for an arm
+  // that can't make one, the least-loaded pose up there.
   const Eigen::Vector3d up(0.0, cell.approach_height, 0.0);
-  PickPlan above_pick, pick, above_place, place;
-  if (!pose_at(cell.pick_point() + up, 0.8, "above the " + cell.pick.name, above_pick) ||
-      !pose_at(cell.pick_point(), above_pick.pose.hip_height, "at the " + cell.pick.name, pick) ||
-      !pose_at(cell.place_point() + up, above_pick.pose.hip_height, "above the " + cell.place.name, above_place) ||
-      !pose_at(cell.place_point(), above_place.pose.hip_height, "at the " + cell.place.name, place)) {
+  constexpr double kDown = -kPi / 2.0;
+  PickPlan pick, place;
+  if (!pose_at(cell.pick_point(), 0.8, "at the " + cell.pick.name, pick) ||
+      !pose_at(cell.place_point(), pick.pose.hip_height, "at the " + cell.place.name, place)) {
+    return plan;
+  }
+  struct Station {
+    BodyPose above;
+    std::optional<MovePath> down, up; // the linear moves, when there are
+  };
+  auto station = [&](const PickPlan &at, const Eigen::Vector3d &point, const std::string &where,
+                     Station &result) {
+    result.up = gripper_line_path(config, body, at.pose, point + up, kDown, cell.gripper_reach);
+    if (result.up) {
+      result.above = result.up->end();
+      result.down = gripper_line_path(config, body, result.above, point, kDown, cell.gripper_reach);
+    }
+    if (!result.up || !result.down) {
+      result.up.reset();
+      result.down.reset();
+      PickPlan above;
+      if (!pose_at(point + up, at.pose.hip_height, "above the " + where, above)) {
+        return false;
+      }
+      result.above = above.pose;
+    }
+    return true;
+  };
+  Station at_pick, at_place;
+  if (!station(pick, cell.pick_point(), cell.pick.name, at_pick) ||
+      !station(place, cell.place_point(), cell.place.name, at_place)) {
     return plan;
   }
 
-  auto move = [&](const std::string &name, const BodyPose &from, const BodyPose &to, double mass) {
+  const std::vector<Obstacle> obstacles = {cell.pick.obstacle(), cell.place.obstacle()};
+  const CarriedPart part{cell.part_width, cell.part_height, cell.part_grip_height};
+  ArmShape shape;
+  shape.gripper_reach = cell.gripper_reach;
+  auto move = [&](const std::string &name, const std::optional<MovePath> &linear, const BodyPose &from,
+                  const BodyPose &to, double mass) {
     CycleStep step;
     step.name = name;
-    step.from = from;
-    step.to = to;
+    step.linear = linear.has_value();
+    step.path = linear ? *linear : straight_path(from, to);
+    step.from = step.path.start();
+    step.to = step.path.end();
     step.payload_kg = mass;
-    const TimedMove timed = time_optimal_move(config, body, from, to, mass, body.shoulder_lateral, limits, load_limit);
-    if (!timed.ok && plan.reason.empty()) {
-      char reason[160];
+    const TimedMove timed =
+        time_optimal_path(config, body, step.path, mass, body.shoulder_lateral, limits, load_limit);
+    step.clearance = path_clearance(config, body, step.path, obstacles, mass > 0.0 ? &part : nullptr, shape);
+    char reason[200] = "";
+    if (!timed.ok) {
       std::snprintf(reason, sizeof reason, "%s: %s would need %.0f N*m on the way (limit %.0f), even moving slowly",
                     name.c_str(), joint_label(config, timed.loads.worst_joint).c_str(), timed.loads.worst_torque,
                     config.joints[timed.loads.worst_joint].torque_limit);
+    } else if (step.clearance.arm.gap < cell.clearance) {
+      std::snprintf(reason, sizeof reason, "%s: %s would %s %s", name.c_str(), step.clearance.arm.what.c_str(),
+                    step.clearance.arm.gap < 0.0 ? "hit" : "come too close to",
+                    step.clearance.arm.obstacle.c_str());
+    } else if (step.clearance.part.gap < -0.002) {
+      std::snprintf(reason, sizeof reason, "%s: the part would hit %s", name.c_str(),
+                    step.clearance.part.obstacle.c_str());
+    }
+    if (plan.reason.empty()) {
       plan.reason = reason;
     }
     step.timing = timed.timing;
@@ -176,6 +236,7 @@ CyclePlan plan_work_cycle(const ArmConfig &config, const BodyGeometry &body, con
     step.from = at;
     step.to = at;
     step.payload_kg = mass;
+    step.path = straight_path(at, at, 1);
     step.timing = standing_still();
     step.hold_seconds = seconds;
     plan.hold_seconds += seconds;
@@ -185,14 +246,14 @@ CyclePlan plan_work_cycle(const ArmConfig &config, const BodyGeometry &body, con
 
   // Closing and opening, the gripper counts as holding the part - the
   // heavier case.
-  move("down to pick", above_pick.pose, pick.pose, 0.0);
-  hold("grip", pick.pose, cell.grip_seconds, payload_kg)->grips = true;
-  move("lift", pick.pose, above_pick.pose, payload_kg);
-  move("transfer", above_pick.pose, above_place.pose, payload_kg);
-  move("down to place", above_place.pose, place.pose, payload_kg);
-  hold("release", place.pose, cell.release_seconds, payload_kg)->releases = true;
-  move("up from place", place.pose, above_place.pose, 0.0);
-  move("return", above_place.pose, above_pick.pose, 0.0);
+  move("down to pick", at_pick.down, at_pick.above, pick.pose, 0.0);
+  hold("grip", plan.steps.back().to, cell.grip_seconds, payload_kg)->grips = true;
+  move("lift", at_pick.up, plan.steps.back().to, at_pick.above, payload_kg);
+  move("transfer", std::nullopt, plan.steps.back().to, at_place.above, payload_kg);
+  move("down to place", at_place.down, at_place.above, place.pose, payload_kg);
+  hold("release", plan.steps.back().to, cell.release_seconds, payload_kg)->releases = true;
+  move("up from place", at_place.up, plan.steps.back().to, at_place.above, 0.0);
+  move("return", std::nullopt, plan.steps.back().to, at_pick.above, 0.0);
 
   plan.ok = plan.reason.empty();
   return plan;
@@ -241,9 +302,9 @@ CycleLoads cycle_loads(const ArmConfig &config, const BodyGeometry &body, const 
     return loads;
   }
 
-  std::vector<StraightMove> moves;
+  std::vector<PathDynamics> moves;
   for (const CycleStep &step : plan.steps) {
-    moves.emplace_back(config, body, step.from, step.to, step.payload_kg, body.shoulder_lateral);
+    moves.emplace_back(config, body, step.path, step.payload_kg, body.shoulder_lateral);
   }
 
   // Midpoint samples: the RMS is the integral of torque^2 over the cycle,
