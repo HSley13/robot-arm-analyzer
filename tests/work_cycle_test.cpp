@@ -137,15 +137,46 @@ TEST(WorkCycle, LoadsBehave) {
 }
 
 TEST(WorkCycle, TheHeaviestPartIsTheEdgeOfKeepingUp) {
+  // At the 5 s takt, time runs out first: a heavier part's moves slow
+  // down (its joints reach 90 % of their peak) until the cycle is too long.
   const ArmConfig config = warehouse_arm();
   const WorkCell cell = shipped_cell();
   const double heaviest = robotarm::max_payload_for_cycle_time(config, BodyGeometry(), cell, cell.takt_seconds);
   ASSERT_GT(heaviest, cell.payload_kg);
-  const CyclePlan at_edge = robotarm::plan_work_cycle(config, BodyGeometry(), cell, heaviest);
-  ASSERT_TRUE(at_edge.ok) << at_edge.reason;
-  EXPECT_LE(at_edge.fastest_seconds(), cell.takt_seconds);
-  const CyclePlan past_it = robotarm::plan_work_cycle(config, BodyGeometry(), cell, heaviest + 0.1);
-  EXPECT_FALSE(past_it.ok && past_it.fastest_seconds() <= cell.takt_seconds);
+  EXPECT_EQ(robotarm::cycle_limit(config, BodyGeometry(), cell, heaviest, cell.takt_seconds), "");
+  const std::string past = robotarm::cycle_limit(config, BodyGeometry(), cell, heaviest + 0.1, cell.takt_seconds);
+  EXPECT_NE(past.find("over the 5.00 s takt"), std::string::npos) << past;
+}
+
+TEST(WorkCycle, AtASlowerTaktTheMotorsHeatIsTheLimit) {
+  // At 8 s a cycle there's time to spare - what stops a heavier part is
+  // the shoulder's RMS torque reaching its continuous rating, though its
+  // peaks are well under the peak rating.
+  const ArmConfig config = warehouse_arm();
+  const WorkCell cell = shipped_cell();
+  const double heaviest = robotarm::max_payload_for_cycle_time(config, BodyGeometry(), cell, 8.0);
+  const std::string past = robotarm::cycle_limit(config, BodyGeometry(), cell, heaviest + 0.1, 8.0);
+  EXPECT_NE(past.find("continuous rating"), std::string::npos) << past;
+
+  const CyclePlan plan = robotarm::plan_work_cycle(config, BodyGeometry(), cell, heaviest);
+  ASSERT_TRUE(plan.ok) << plan.reason;
+  const CycleLoads loads =
+      robotarm::cycle_loads(config, BodyGeometry(), plan, robotarm::speed_for_cycle_time(plan, 8.0));
+  EXPECT_LE(loads.joints[0].rms_ratio, 1.0);
+  EXPECT_GT(loads.joints[0].rms_ratio, 0.97); // right at the edge
+  EXPECT_LT(loads.joints[0].peak_ratio, 0.9); // the peaks aren't what limits it
+}
+
+TEST(WorkCycle, RmsIsJudgedAgainstTheContinuousRatingAndPeaksAgainstThePeak) {
+  const ArmConfig config = warehouse_arm();
+  const WorkCell cell = shipped_cell();
+  const CyclePlan plan = robotarm::plan_work_cycle(config, BodyGeometry(), cell, cell.payload_kg);
+  ASSERT_TRUE(plan.ok) << plan.reason;
+  const CycleLoads loads = robotarm::cycle_loads(config, BodyGeometry(), plan, 1.0);
+  for (size_t i = 0; i < 3; i++) {
+    EXPECT_NEAR(loads.joints[i].peak_ratio, loads.joints[i].peak_torque / config.joints[i].torque_limit, 1e-12);
+    EXPECT_NEAR(loads.joints[i].rms_ratio, loads.joints[i].rms_torque / config.joints[i].continuous_rating(), 1e-12);
+  }
 }
 
 TEST(WorkCycle, TheGripperGoesStraightUpAndDownAtTheStations) {

@@ -329,21 +329,44 @@ CycleLoads cycle_loads(const ArmConfig &config, const BodyGeometry &body, const 
   }
   for (size_t i = 0; i < n; i++) {
     JointCycleLoad &joint = loads.joints[i];
-    const double limit = config.joints[i].torque_limit;
+    const double peak = config.joints[i].torque_limit;
+    const double continuous = config.joints[i].continuous_rating();
     joint.rms_torque = std::sqrt(squares[i] / loads.cycle_seconds);
-    joint.peak_ratio = limit > 0.0 ? joint.peak_torque / limit : 0.0;
-    joint.rms_ratio = limit > 0.0 ? joint.rms_torque / limit : 0.0;
+    joint.peak_ratio = peak > 0.0 ? joint.peak_torque / peak : 0.0;
+    joint.rms_ratio = continuous > 0.0 ? joint.rms_torque / continuous : 0.0;
   }
   return loads;
+}
+
+std::string cycle_limit(const ArmConfig &config, const BodyGeometry &body, const WorkCell &cell, double kg,
+                        double seconds, const MotionLimits &limits, double load_limit) {
+  const CyclePlan plan = plan_work_cycle(config, body, cell, kg, limits, load_limit);
+  if (!plan.ok) {
+    return plan.reason;
+  }
+  char reason[200];
+  const double speed = speed_for_cycle_time(plan, seconds);
+  if (speed <= 0.0) {
+    std::snprintf(reason, sizeof reason, "its fastest cycle is %.2f s, over the %.2f s takt", plan.fastest_seconds(),
+                  seconds);
+    return reason;
+  }
+  const CycleLoads loads = cycle_loads(config, body, plan, speed, 0.005);
+  for (size_t i = 0; i < loads.joints.size(); i++) {
+    if (loads.joints[i].rms_ratio > 1.0) {
+      std::snprintf(reason, sizeof reason, "%s's RMS torque, %.1f N*m, is over its %.0f N*m continuous rating",
+                    joint_label(config, i).c_str(), loads.joints[i].rms_torque,
+                    config.joints[i].continuous_rating());
+      return reason;
+    }
+  }
+  return {};
 }
 
 double max_payload_for_cycle_time(const ArmConfig &config, const BodyGeometry &body, const WorkCell &cell,
                                   double seconds, const MotionLimits &limits, double load_limit, double max_kg,
                                   double tolerance) {
-  auto keeps_up = [&](double kg) {
-    const CyclePlan plan = plan_work_cycle(config, body, cell, kg, limits, load_limit);
-    return plan.ok && plan.fastest_seconds() <= seconds;
-  };
+  auto keeps_up = [&](double kg) { return cycle_limit(config, body, cell, kg, seconds, limits, load_limit).empty(); };
   if (!keeps_up(0.0)) {
     return 0.0;
   }
