@@ -33,7 +33,8 @@ jobs:
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libeigen3-dev nlohmann-json3-dev
       - name: Configure
-        run: cmake --preset core
+        # The Python set up above (with numpy), not the system one.
+        run: cmake --preset core -DPython3_EXECUTABLE="$(which python)"
       - name: Build
         run: cmake --build --preset core -j 4
       - name: Test
@@ -53,7 +54,8 @@ jobs:
       - name: Install dependencies
         run: brew install eigen nlohmann-json qt
       - name: Configure
-        run: cmake --preset default -DCMAKE_PREFIX_PATH="$(brew --prefix qt)"
+        # The Python set up above (with numpy), not the system one.
+        run: cmake --preset default -DCMAKE_PREFIX_PATH="$(brew --prefix qt)" -DPython3_EXECUTABLE="$(which python)"
       - name: Build
         run: cmake --build --preset default -j 4
       - name: Test
