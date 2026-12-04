@@ -23,7 +23,13 @@ jobs:
     name: Physics core (Linux, no Qt)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Python test dependencies
+        # The webcam-control tests make fake camera frames with numpy.
+        run: python -m pip install numpy
       - name: Install dependencies
         run: sudo apt-get update && sudo apt-get install -y libeigen3-dev nlohmann-json3-dev
       - name: Configure
@@ -35,9 +41,15 @@ jobs:
 
   app:
     name: App and everything (macOS, Qt)
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Python test dependencies
+        # The webcam-control tests make fake camera frames with numpy.
+        run: python -m pip install numpy
       - name: Install dependencies
         run: brew install eigen nlohmann-json qt
       - name: Configure
