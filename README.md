@@ -98,11 +98,11 @@ A production cell's pick-and-place job, sized the way an engineer sizes an arm f
 
 `work_cycle_report` prints what the cycle asks of each joint (simulated, from the model's dynamics):
 
-| Joint | Rated | Peak (at takt) | RMS over the cycle | Peak during |
-|---|---|---|---|---|
-| Joint 1 | 90 N·m | 35.1 N·m · **39 %** | 20.2 N·m · 22 % | lift |
-| Joint 2 | 45 N·m | 13.3 N·m · **30 %** | 7.6 N·m · 17 % | lift |
-| Joint 3 | 12 N·m | 0.6 N·m · 5 % | 0.2 N·m · 2 % | transfer |
+| Joint | Peak torque / **peak** rating | RMS torque / **continuous** rating | Peak during |
+|---|---|---|---|
+| Joint 1 | 35.1 / 90 N·m · **39 %** | 20.2 / 30 N·m · **67 %** | lift |
+| Joint 2 | 13.3 / 45 N·m · 30 % | 7.6 / 15 N·m · 51 % | lift |
+| Joint 3 | 0.6 / 12 N·m · 5 % | 0.2 / 4 N·m · 4 % | transfer |
 
 | Step | Move | Time (full speed) | Closest approach |
 |---|---|---|---|
@@ -112,8 +112,8 @@ A production cell's pick-and-place job, sized the way an engineer sizes an arm f
 | grip / release | hold | 0.30 s each | |
 
 - **Cycle:** fastest 4.39 s (moves 3.79 s + gripper 0.60 s); at the 5 s takt it runs at 86 % speed, 720 parts/h. The waist's quarter turn (1.1 s each way) is the longest step: here the motion limits set the pace, not the torques.
-- **Heaviest part that keeps the takt:** 4.3 kg. Heavier, the joints' 90 % limit slows the moves until the cycle misses 5 s.
-- **Why two numbers per joint:** the peak has to stay under what the drive can deliver at any instant. The RMS is the heat the motor must shed over a shift, which is what a continuous rating covers; a motor can pass on peak and still overheat. (The model has one rating per joint, used for both.)
+- **Why two ratings per joint:** a motor has a **peak** rating (what the drive can deliver at any instant) and a **continuous** rating (what it can keep up without overheating), and servo drives typically allow about 3× the continuous torque for short peaks. The peak torque is judged against the first; the RMS torque, the steady torque that heats the motor as much as the cycle does, against the second. The shoulder here is comfortable on peaks (39 %) but at 67 % of its continuous rating: heat is the tighter margin. A motor can pass on peak and still overheat over a shift.
+- **Heaviest part that keeps the takt:** 4.3 kg. At 5 s, time runs out first: heavier, the joints reach 90 % of their peak rating, the moves slow down, and the cycle takes longer than 5 s. At an 8 s takt (`--takt 8`) there's time to spare, and the limit becomes heat: 7.6 kg, where the shoulder's RMS reaches its 30 N·m continuous rating.
 
 In the app, the **Work cell** card (or `--cell`) builds the cell and runs it continuously in Dynamic mode, so the gauges show the live loads; a test checks they match the report's peak within 2 %. **Cycle stop** finishes the part in hand; **Stop** stops at once.
 
@@ -273,7 +273,7 @@ flowchart LR
 
 | Part | Details |
 | --- | --- |
-| Arm | shoulder / elbow / wrist: 0.30 m upper arm, 0.27 m forearm, 0.09 m hand link; torque limits 90 / 45 / 12 N·m |
+| Arm | shoulder / elbow / wrist: 0.30 m upper arm, 0.27 m forearm, 0.09 m hand link; torque ratings 90 / 45 / 12 N·m peak, 30 / 15 / 4 N·m continuous |
 | Joint ranges | human-like: the elbow only bends one way, enforced everywhere, including inverse kinematics |
 | Hand | 17 joints: wrist roll + deviation, 5 fingers (the thumb on its own opposable base) |
 | Body | waist turn ±160°, lift 0.25-0.95 m (hip height), hip lean 0-75° |
@@ -358,7 +358,7 @@ Only the commands are recorded, no camera images. `--record-dir DIR` records som
 | **Qt WebSockets** | the bridge that lets outside programs (the webcam control) drive the robot |
 | **Qt MQTT · Mosquitto · MQTT.js** | telemetry to the plant: joint loads, alarms, state and cycle reports, and the live dashboard |
 | **nlohmann/json** | robot configs and network weights |
-| **GoogleTest · unittest** | 460 unit and integration tests (C++ and Python) |
+| **GoogleTest · unittest** | 464 unit and integration tests (C++ and Python) |
 | **CMake** | build (with `qt_add_qml_module`) |
 
 ---
@@ -424,7 +424,7 @@ ctest --test-dir build
 
 GitHub Actions runs them on every push to `main` and every pull request: the core and its tests on Linux without Qt, and everything on macOS with Homebrew's Qt (`.github/workflows/ci.yml`).
 
-460 tests (398 C++ in 30 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing, linear (MoveL) paths, clearance checks, work-cell cycles, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, the MQTT telemetry messages (topics, alarms and their hysteresis, cycle peak and RMS), starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
+464 tests (402 C++ in 30 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing, linear (MoveL) paths, clearance checks, work-cell cycles, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, the MQTT telemetry messages (topics, alarms and their hysteresis, cycle peak and RMS), starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
 
 ## Retraining the neural network
 
