@@ -316,6 +316,7 @@ void ArmController::addJoint() {
     joint.dh.a = std::max(0.1, last.dh.a * 0.7);
     joint.mass = std::max(0.1, last.mass * 0.6);
     joint.torque_limit = std::max(1.0, last.torque_limit * 0.5);
+    joint.continuous_torque = std::min(joint.torque_limit, last.continuous_rating() * 0.5);
   } else {
     joint.dh.a = 0.5;
     joint.mass = 1.0;

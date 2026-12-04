@@ -12,7 +12,8 @@
       "min_deg": -140.0,
       "max_deg": 90.0,
       "mass": 2.4,
-      "torque_limit": 90.0
+      "torque_limit": 90.0,
+      "continuous_torque": 30.0
     },
     {
       "name": "Elbow",
@@ -24,7 +25,8 @@
       "min_deg": 0.0,
       "max_deg": 145.0,
       "mass": 1.7,
-      "torque_limit": 45.0
+      "torque_limit": 45.0,
+      "continuous_torque": 15.0
     },
     {
       "name": "Wrist",
@@ -36,7 +38,8 @@
       "min_deg": -60.0,
       "max_deg": 60.0,
       "mass": 0.75,
-      "torque_limit": 12.0
+      "torque_limit": 12.0,
+      "continuous_torque": 4.0
     }
   ]
 }

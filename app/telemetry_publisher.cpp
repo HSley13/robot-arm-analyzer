@@ -78,7 +78,11 @@ qint64 TelemetryPublisher::now() { return QDateTime::currentMSecsSinceEpoch(); }
 void TelemetryPublisher::describeArm() {
   _rated = numbers(_arm->jointTorqueLimits());
   _armName = _arm->armName();
-  _model.setArm(_armName, _arm->jointNames(), _rated);
+  QList<double> continuous;
+  for (const JointConfig &joint : _arm->config().joints) {
+    continuous.append(joint.continuous_rating());
+  }
+  _model.setArm(_armName, _arm->jointNames(), _rated, continuous);
 }
 
 void TelemetryPublisher::onReading() {

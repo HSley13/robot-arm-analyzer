@@ -123,6 +123,11 @@ ArmConfig parse_arm_config(const nlohmann::json &document) {
     if (joint.torque_limit <= 0.0) {
       throw std::runtime_error("arm config: joint " + std::to_string(i) + " must have a positive torque_limit");
     }
+    joint.continuous_torque = optional_number(joint_json, "continuous_torque", i, 0.0);
+    if (joint.continuous_torque < 0.0 || joint.continuous_torque > joint.torque_limit) {
+      throw std::runtime_error("arm config: joint " + std::to_string(i) +
+                               " continuous_torque must be positive and at most its torque_limit (the peak)");
+    }
 
     const bool has_com = joint_json.contains("center_of_mass");
     const bool has_inertia = joint_json.contains("inertia");
@@ -209,6 +214,9 @@ nlohmann::json to_json(const ArmConfig &config) {
     joint_json["max_deg"] = joint.max_degrees;
     joint_json["mass"] = joint.mass;
     joint_json["torque_limit"] = joint.torque_limit;
+    if (joint.continuous_torque > 0.0) {
+      joint_json["continuous_torque"] = joint.continuous_torque;
+    }
     joint_json["center_of_mass"] = {com.x(), com.y(), com.z()};
     joint_json["inertia"] = {inertia(0, 0), inertia(1, 1), inertia(2, 2),
                               inertia(0, 1), inertia(0, 2), inertia(1, 2)};

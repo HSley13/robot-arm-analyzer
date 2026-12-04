@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -33,14 +34,27 @@ namespace robotarm {
 // and is enforced by ArmController when posing and by inverse kinematics.
 // The defaults (-180..180) mean "no limit", so older configs behave as
 // before.
+//
+// A motor has two torque ratings. torque_limit is the PEAK: the most it
+// can deliver at any instant - every gauge and safety check uses it. The
+// CONTINUOUS rating ("continuous_torque", optional) is the most it can keep
+// up indefinitely without overheating - what a duty cycle's RMS torque is
+// judged against. Servo drives typically allow about 3x their continuous
+// torque for short peaks. Not given (0), it's taken to equal the peak.
 struct JointConfig {
   std::string name;
   DHParameter dh;
   double min_degrees = -180.0;
   double max_degrees = 180.0;
   double mass = 0.0;         // kg, at inertial.center_of_mass
-  double torque_limit = 0.0; // N*m (Revolute) or N (Prismatic)
+  double torque_limit = 0.0;      // N*m (Revolute) or N (Prismatic), the peak rating
+  double continuous_torque = 0.0; // the continuous rating; 0 = not given
   LinkInertial inertial;
+
+  // The continuous rating, never above the peak (which the UI can lower).
+  double continuous_rating() const {
+    return continuous_torque > 0.0 ? std::min(continuous_torque, torque_limit) : torque_limit;
+  }
 };
 
 // A full serial-link arm definition, loaded from JSON so the tool works for

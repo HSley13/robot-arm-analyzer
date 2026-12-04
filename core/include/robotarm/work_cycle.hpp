@@ -131,16 +131,19 @@ CyclePlan plan_work_cycle(const ArmConfig &config, const BodyGeometry &body, con
 // or 0 if even full speed is too slow.
 double speed_for_cycle_time(const CyclePlan &plan, double cycle_seconds);
 
-// One joint over a whole cycle: the largest |torque| and when, and the
-// root-mean-square torque - each also as a fraction of its torque limit
-// (the rating).
+// One joint over a whole cycle: the largest |torque| and when, as a
+// fraction of its PEAK rating (torque_limit: what the drive can deliver at
+// any instant), and the root-mean-square torque as a fraction of its
+// CONTINUOUS rating (continuous_rating(): what the motor can keep up
+// without overheating - run over a cycle after cycle, the RMS is the
+// steady torque that heats it the same).
 struct JointCycleLoad {
   double peak_torque = 0.0;
-  double peak_ratio = 0.0;
-  double peak_time = 0.0; // s into the cycle
-  std::string peak_step;  // during which step
+  double peak_ratio = 0.0; // of the peak rating
+  double peak_time = 0.0;  // s into the cycle
+  std::string peak_step;   // during which step
   double rms_torque = 0.0;
-  double rms_ratio = 0.0;
+  double rms_ratio = 0.0; // of the continuous rating
 };
 
 struct CycleLoads {
@@ -164,9 +167,18 @@ struct CycleState {
 CycleState cycle_state(const CyclePlan &plan, double speed, double t);
 double cycle_seconds(const CyclePlan &plan, double speed);
 
+// Why the arm can't cycle a `kg` part within `cycle_seconds` - empty if it
+// can: a plan is impossible (plan_work_cycle's reason: too heavy for a
+// joint's peak, out of reach, no clearance), the fastest cycle is slower,
+// or at the speed that meets it a joint's RMS torque is over its
+// continuous rating (it would overheat).
+std::string cycle_limit(const ArmConfig &config, const BodyGeometry &body, const WorkCell &cell, double kg,
+                        double cycle_seconds, const MotionLimits &limits = {}, double load_limit = 0.9);
+
 // The heaviest part (kg, to within `tolerance`) the arm can cycle within
-// `cycle_seconds` without any joint passing `load_limit` - 0 if not even
-// an empty gripper keeps up. Searches 0..max_kg.
+// `cycle_seconds` - every joint under `load_limit` of its peak rating at
+// every instant, and its RMS within its continuous rating (cycle_limit) -
+// 0 if not even an empty gripper can. Searches 0..max_kg.
 double max_payload_for_cycle_time(const ArmConfig &config, const BodyGeometry &body, const WorkCell &cell,
                                   double cycle_seconds, const MotionLimits &limits = {}, double load_limit = 0.9,
                                   double max_kg = 30.0, double tolerance = 0.05);

@@ -358,3 +358,24 @@ TEST(ArmConfig, AWarehouseArmIsTheSameArmWithNumberedFreeJoints) {
   }
   EXPECT_EQ(robotarm::to_warehouse_arm(warehouse).name, warehouse.name); // already one: unchanged
 }
+
+TEST(ArmConfig, AContinuousRatingIsOptionalRoundTripsAndNeverAboveThePeak) {
+  const ArmConfig humanoid = load_arm_config(std::string(PROJECT_ROOT_DIR) + "/config/humanoid_arm.json");
+  EXPECT_DOUBLE_EQ(humanoid.joints[0].continuous_rating(), 30.0);
+  EXPECT_DOUBLE_EQ(parse_arm_config(to_json(humanoid)).joints[0].continuous_torque, 30.0);
+
+  // Not given: the peak.
+  const ArmConfig plain = parse_arm_config(two_link_planar_json());
+  EXPECT_DOUBLE_EQ(plain.joints[0].continuous_torque, 0.0);
+  EXPECT_DOUBLE_EQ(plain.joints[0].continuous_rating(), plain.joints[0].torque_limit);
+  EXPECT_FALSE(to_json(plain)["joints"][0].contains("continuous_torque"));
+
+  // A peak lowered under it (the UI's limit field) caps it.
+  ArmConfig lowered = humanoid;
+  lowered.joints[0].torque_limit = 20.0;
+  EXPECT_DOUBLE_EQ(lowered.joints[0].continuous_rating(), 20.0);
+
+  nlohmann::json above = two_link_planar_json();
+  above["joints"][0]["continuous_torque"] = above["joints"][0]["torque_limit"].get<double>() + 1.0;
+  EXPECT_THROW(parse_arm_config(above), std::runtime_error);
+}
