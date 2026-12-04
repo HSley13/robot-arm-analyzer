@@ -314,6 +314,10 @@ public:
   // Moves every running animation forward by `seconds`. Called by the
   // internal 60 Hz timer; public so tests can step time deterministically.
   void advance(double seconds);
+  // Stops the internal timer for good: the scene holds exactly where
+  // advance() left it - for screenshots of a moment (--at). advance()
+  // still works.
+  void freeze();
 
 signals:
   void objectsChanged();
@@ -583,6 +587,7 @@ private:
   Mover _rightMover;
   Mover _leftMover;
   QTimer _ticker;
+  bool _frozen = false;
   QElapsedTimer _tickClock;
 
   QString _status;

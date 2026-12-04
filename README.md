@@ -12,6 +12,21 @@ A humanoid robot on a mobile lift base, simulated in real time. You put objects 
 
 ---
 
+## Highlights
+
+![The warehouse arm running the factory work cell: down onto the part, lift, transfer, place](image/11-work-cell.gif)
+
+- **A factory work cell, sized the way an engineer sizes an arm.** A 2 kg part from an infeed conveyor to a fixture every 5 s (720 parts/h). For each joint: peak torque against the motor's peak rating, RMS torque against its continuous rating (the heat it builds up), and the heaviest part that still keeps the cycle time. [More](#a-factory-work-cell)
+- **Time-optimal motion.** Every move holding a load goes as fast as each joint's torque, speed and acceleration limits allow (TOPP-RA: the timing problem solved as a series of tiny linear programs). Straight-line approaches at the stations (MoveL), joint moves between them (MoveJ), and clearance from the tables and the floor checked along every path.
+- **Rigid-body dynamics written from scratch.** Denavit-Hartenberg kinematics, Jacobian statics and recursive Newton-Euler dynamics on a moving base. Tests check the physics against itself: statics equals dynamics at rest, gravity + inertia + Coriolis add up to the total, the body's motion matches its numerically differentiated path.
+- **Reports like factory equipment.** Joint loads, alarms, state and per-cycle reports over MQTT, in a Unified Namespace, to a live dashboard; the broker announces the robot offline if the app dies. [More](#reports-like-factory-equipment-mqtt)
+- **AI, measured honestly.** A neural network trained to imitate the physics, with its per-joint error published, and the measurement that the exact closed form is about 7× faster, so the network never makes a safety decision. Webcam teleoperation with shared autonomy that guesses which object you're reaching for. [More](#where-the-ai-is)
+- **Built like production code.** A C++17 physics core with no Qt dependency, a Qt Quick 3D app, 464 tests, and CI on Linux and macOS.
+
+![The live cell dashboard: state, health, cycle time against the takt, parts per hour, and each joint's load](image/10-dashboard.png)
+
+---
+
 ## Contents
 
 - [What it does](#what-it-does)
@@ -88,6 +103,8 @@ Add or remove a joint (or press *Warehouse*) and the right arm becomes an indust
 Ten kinds of objects: bottle, can, mug, box, book, ball, traffic cone, potted plant, dumbbell and kettlebell (its color band follows its weight). Three kinds of furniture: table, low coffee table and kitchen-height counter. Add as many as you like, drag them around (whatever stands on a table moves with it), change any object's mass.
 
 ### A factory work cell
+
+![The work cell in the app: the arm setting a part on the fixture, the Work cell card running, every joint's live load](image/09-work-cell.png)
 
 A production cell's pick-and-place job, sized the way an engineer sizes an arm for one. The shipped cell (`config/cells/conveyor_to_fixture.json`) has the warehouse arm take a **2 kg box** from an infeed conveyor (0.92 m high) and set it in a fixture (0.72 m high) a quarter turn away, **one part every 5 s** (the line's takt time). It's programmed the way a robot programmer would set it up:
 
