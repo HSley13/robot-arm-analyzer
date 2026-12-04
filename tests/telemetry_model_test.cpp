@@ -150,3 +150,17 @@ TEST(Telemetry, TheCellsStateIsAnnouncedOnlyWhenItChanges) {
                     .toString(),
             QString("STOPPING"));
 }
+
+TEST(Telemetry, ACyclesRmsIsAgainstTheContinuousRating) {
+  // Rated 90 N*m peak, 30 continuous: 24 N*m steady is 27 % of the peak
+  // and 80 % of what the motor can keep up.
+  TelemetryModel telemetry(QStringLiteral("factory/cell1/robot1"));
+  telemetry.setArm(QStringLiteral("Warehouse arm"), {QString()}, {90.0}, {30.0});
+  for (int i = 0; i < 100; i++) {
+    telemetry.sample(0, {0.0}, {24.0}, 2.0, true, 0.01);
+  }
+  const QJsonObject joint = json(telemetry.cycleCompleted(1, 1, 1.0))["joints"].toArray()[0].toObject();
+  EXPECT_DOUBLE_EQ(joint["peak_pct"].toDouble(), 26.7);
+  EXPECT_DOUBLE_EQ(joint["rms_pct"].toDouble(), 80.0);
+  EXPECT_DOUBLE_EQ(json(telemetry.info(1))["joints"].toArray()[0].toObject()["continuous_nm"].toDouble(), 30.0);
+}

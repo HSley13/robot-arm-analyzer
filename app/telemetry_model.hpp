@@ -13,8 +13,8 @@ namespace robotarm {
 // each a small JSON object with a millisecond timestamp "ts":
 //
 //   <root>/info    retained, on connecting - what this machine is: the arm,
-//                  its joints and their rated torques (the "birth" message
-//                  late subscribers get straight away)
+//                  its joints and their peak and continuous torque ratings
+//                  (the "birth" message late subscribers get straight away)
 //   <root>/state   retained - "state" (RUNNING / STOPPING / IDLE, or
 //                  OFFLINE: the broker publishes that one itself, as the
 //                  connection's last will, if the app vanishes) and
@@ -24,7 +24,8 @@ namespace robotarm {
 //                  and load (% of rating) with its level, and the payload
 //   <root>/cycle   retained, after each work cell cycle - its count and
 //                  time against the takt, parts per hour, and every joint's
-//                  peak and RMS load over that cycle
+//                  peak load (% of its peak rating) and RMS load (% of its
+//                  continuous rating: the heat it builds up) over that cycle
 //   <root>/alarm   on every change of a joint's level - raised to WARNING
 //                  (60 % of its rating, the gauges' amber) or FAULT (90 %,
 //                  their red), or CLEARED back to normal, with 2 points of
@@ -47,9 +48,12 @@ public:
   const QString &root() const { return _root; }
 
   // The machine's description: its name, and each joint's (empty = "Joint
-  // N") with its rated torque. Resets the joints' levels and the cycle's
-  // statistics if the joint count changes.
-  void setArm(const QString &name, const QStringList &joint_names, const QList<double> &rated_torques);
+  // N") with its peak torque rating (what loads and alarms are against)
+  // and its continuous rating (what a cycle's RMS is against; empty = the
+  // peaks). Resets the joints' levels and the cycle's statistics if the
+  // joint count changes.
+  void setArm(const QString &name, const QStringList &joint_names, const QList<double> &rated_torques,
+              const QList<double> &continuous_torques = {});
 
   // One reading of the arm, `dt` seconds after the previous one: angles
   // (deg), torques (N*m), the payload (kg) and whether the torques count
@@ -88,6 +92,7 @@ private:
   QString _arm;
   QStringList _names;
   QList<double> _rated;
+  QList<double> _continuous;
   QList<double> _angles;
   QList<double> _torques;
   QList<Level> _levels;

@@ -88,7 +88,7 @@
     <div class="card">
       <h2>Joint load (live, % of rated torque)</h2>
       <div id="joints"><p class="empty">No readings yet.</p></div>
-      <div class="legend">Ticks at 60 % (warning) and 90 % (fault). The white mark is the last cycle's peak.</div>
+      <div class="legend">Bars and ticks against each joint's peak rating: 60 % warning, 90 % fault; the white mark is the last cycle's peak. RMS is against the continuous rating (the heat the motor builds up).</div>
     </div>
     <div class="card">
       <h2>Alarms</h2>
@@ -160,7 +160,8 @@
       if (!peak) return;
       peak.style.display = "block";
       peak.style.left = `calc(${Math.min(100, j.peak_pct)}% - 1px)`;
-      $("cycle-" + i).textContent = `last cycle: peak ${j.peak_pct.toFixed(0)} % · RMS ${j.rms_pct.toFixed(0)} %`;
+      $("cycle-" + i).textContent =
+        `last cycle: peak ${j.peak_pct.toFixed(0)} % · RMS ${j.rms_pct.toFixed(0)} % of continuous`;
     });
   }
 

@@ -31,10 +31,12 @@ QByteArray compact(const QJsonObject &object) { return QJsonDocument(object).toJ
 
 TelemetryModel::TelemetryModel(QString root) : _root(std::move(root)) {}
 
-void TelemetryModel::setArm(const QString &name, const QStringList &joint_names, const QList<double> &rated_torques) {
+void TelemetryModel::setArm(const QString &name, const QStringList &joint_names, const QList<double> &rated_torques,
+                            const QList<double> &continuous_torques) {
   _arm = name;
   _names = joint_names;
   _rated = rated_torques;
+  _continuous = continuous_torques.size() == rated_torques.size() ? continuous_torques : rated_torques;
   const qsizetype n = rated_torques.size();
   if (_levels.size() != n) {
     _levels = QList<Level>(n, Level::Normal);
@@ -146,12 +148,13 @@ TelemetryMessage TelemetryModel::cycleCompleted(qint64 ts, int count, double sec
   QJsonArray joints;
   for (qsizetype i = 0; i < _rated.size(); i++) {
     const double rated = _rated[i];
+    const double continuous = _continuous[i];
     const double rms = _cycleSeconds > 0.0 ? std::sqrt(_cycleSquares[i] / _cycleSeconds) : 0.0;
     joints.append(QJsonObject{{"joint", jointName(static_cast<int>(i))},
                               {"peak_nm", round_to(_cyclePeak[i], 1)},
                               {"peak_pct", rated > 0.0 ? round_to(100.0 * _cyclePeak[i] / rated, 1) : 0.0},
                               {"rms_nm", round_to(rms, 1)},
-                              {"rms_pct", rated > 0.0 ? round_to(100.0 * rms / rated, 1) : 0.0}});
+                              {"rms_pct", continuous > 0.0 ? round_to(100.0 * rms / continuous, 1) : 0.0}});
     _cyclePeak[i] = 0.0;
     _cycleSquares[i] = 0.0;
   }
@@ -170,7 +173,8 @@ TelemetryMessage TelemetryModel::cycleCompleted(qint64 ts, int count, double sec
 TelemetryMessage TelemetryModel::info(qint64 ts) const {
   QJsonArray joints;
   for (qsizetype i = 0; i < _rated.size(); i++) {
-    joints.append(QJsonObject{{"joint", jointName(static_cast<int>(i))}, {"rated_nm", _rated[i]}});
+    joints.append(QJsonObject{
+        {"joint", jointName(static_cast<int>(i))}, {"rated_nm", _rated[i]}, {"continuous_nm", _continuous[i]}});
   }
   const QJsonObject info{{"ts", ts}, {"arm", _arm}, {"joints", joints},
                          {"thresholds_pct", QJsonObject{{"warning", 100.0 * kWarning}, {"fault", 100.0 * kFault}}}};
