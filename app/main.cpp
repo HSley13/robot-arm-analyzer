@@ -205,6 +205,11 @@ int main(int argc, char *argv[]) {
       taskController.advance(1.0 / 60.0);
     }
   }
+  // A screenshot of a moment (--at) shows that moment: the scene holds
+  // still while the window renders, instead of playing on in real time.
+  if (parser.isSet(atOption) && parser.isSet(screenshotOption)) {
+    taskController.freeze();
+  }
 
   QVariantMap launchOptions;
   if (parser.isSet(cameraOption)) {

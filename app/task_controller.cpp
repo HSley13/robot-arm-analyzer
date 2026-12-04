@@ -1206,8 +1206,13 @@ void TaskController::publishMotion() {
   }
 }
 
+void TaskController::freeze() {
+  _frozen = true;
+  _ticker.stop();
+}
+
 void TaskController::startTicker() {
-  if (!_ticker.isActive()) {
+  if (!_frozen && !_ticker.isActive()) {
     _tickClock.start();
     _ticker.start();
   }
