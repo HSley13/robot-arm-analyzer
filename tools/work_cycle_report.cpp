@@ -86,6 +86,8 @@ int main(int argc, char **argv) {
   const CycleLoads full = cycle_loads(config, body, plan, 1.0);
   const CycleLoads at_takt = speed > 0.0 ? cycle_loads(config, body, plan, speed) : full;
   const double heaviest = max_payload_for_cycle_time(config, body, cell, cell.takt_seconds);
+  // What stops a slightly heavier part.
+  const std::string heavier_limit = cycle_limit(config, body, cell, heaviest + 0.1, cell.takt_seconds);
 
   size_t worst = 0;
   for (size_t i = 0; i < at_takt.joints.size(); i++) {
@@ -105,6 +107,7 @@ int main(int argc, char **argv) {
     report["speed_override"] = speed;
     report["parts_per_hour"] = 3600.0 / (speed > 0.0 ? cell.takt_seconds : plan.fastest_seconds());
     report["max_payload_kg_at_takt"] = heaviest;
+    report["heavier_limited_by"] = heavier_limit;
     for (const CycleStep &step : plan.steps) {
       nlohmann::json entry = {{"step", step.name},
                               {"seconds_full_speed", step.hold_seconds > 0.0 ? step.hold_seconds : step.timing.duration()}};
@@ -118,12 +121,13 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < config.joints.size(); i++) {
       const JointCycleLoad &joint = at_takt.joints[i];
       report["joints"].push_back({{"joint", joint_label(config, i)},
-                                  {"rated_nm", config.joints[i].torque_limit},
+                                  {"peak_rating_nm", config.joints[i].torque_limit},
+                                  {"continuous_rating_nm", config.joints[i].continuous_rating()},
                                   {"peak_nm", joint.peak_torque},
-                                  {"peak_pct", 100.0 * joint.peak_ratio},
+                                  {"peak_pct_of_peak", 100.0 * joint.peak_ratio},
                                   {"peak_during", joint.peak_step},
                                   {"rms_nm", joint.rms_torque},
-                                  {"rms_pct", 100.0 * joint.rms_ratio},
+                                  {"rms_pct_of_continuous", 100.0 * joint.rms_ratio},
                                   {"full_speed_peak_pct", 100.0 * full.joints[i].peak_ratio}});
     }
     std::printf("%s\n", report.dump(2).c_str());
@@ -156,18 +160,22 @@ int main(int argc, char **argv) {
   }
   std::printf("(times at full speed; MoveL = the gripper on a straight line, MoveJ = a joint move)\n\n");
 
-  std::printf("%-9s %7s   %-19s %-19s %-15s %s\n", "", "Rated", speed > 0.0 ? "Peak (at takt)" : "Peak",
-              speed > 0.0 ? "RMS (at takt)" : "RMS", "Peak during", "Peak at full speed");
+  // Peak against the peak rating (any instant), RMS against the
+  // continuous rating (heat, over a shift).
+  std::printf("%-9s %-21s %-21s %-16s %s\n", "", "Peak / peak rating", "RMS / continuous", "Peak during",
+              "Peak at full speed");
   for (size_t i = 0; i < config.joints.size(); i++) {
     const JointCycleLoad &joint = at_takt.joints[i];
-    std::printf("%-9s %5.1f N·m  %5.1f N·m %5.1f %%   %5.1f N·m %5.1f %%   %-15s %5.1f %%\n",
-                joint_label(config, i).c_str(), config.joints[i].torque_limit, joint.peak_torque,
-                100.0 * joint.peak_ratio, joint.rms_torque, 100.0 * joint.rms_ratio, joint.peak_step.c_str(),
-                100.0 * full.joints[i].peak_ratio);
+    std::printf("%-9s %4.1f / %4.1f N·m %3.0f %%  %4.1f / %4.1f N·m %3.0f %%  %-16s %3.0f %%\n",
+                joint_label(config, i).c_str(), joint.peak_torque, config.joints[i].torque_limit,
+                100.0 * joint.peak_ratio, joint.rms_torque, config.joints[i].continuous_rating(),
+                100.0 * joint.rms_ratio, joint.peak_step.c_str(), 100.0 * full.joints[i].peak_ratio);
   }
-  std::printf("\nHeaviest part that keeps the %.2f s takt (no joint past 90 %%): %.2f kg\n", cell.takt_seconds,
-              heaviest);
-  std::printf("Most loaded: %s reaches %.0f %% of its rated torque at a %.1f kg payload (RMS %.0f %%).\n",
+  std::printf("(%s)\n", speed > 0.0 ? "at the takt" : "at full speed - the takt can't be met");
+  std::printf("\nHeaviest part that keeps the %.2f s takt: %.2f kg - heavier, %s.\n", cell.takt_seconds, heaviest,
+              heavier_limit.c_str());
+  std::printf("Most loaded: %s reaches %.0f %% of its peak torque rating at a %.1f kg payload, and runs at %.0f %% of "
+              "its continuous rating.\n",
               joint_label(config, worst).c_str(), 100.0 * at_takt.joints[worst].peak_ratio, cell.payload_kg,
               100.0 * at_takt.joints[worst].rms_ratio);
   return speed > 0.0 ? 0 : 1;
