@@ -90,7 +90,8 @@ target_link_libraries(intent_tests PRIVATE robotarm_core gtest_main)
 add_test(NAME intent_tests COMMAND intent_tests)
 
 # The webcam control's Python logic (tools/webcam_teleop) - plain unittest,
-# no camera or MediaPipe needed. Skipped if there's no Python 3.10+.
+# no camera or MediaPipe needed, but numpy (for fake camera frames).
+# Skipped if there's no Python 3.10+.
 find_package(Python3 3.10 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   add_test(NAME webcam_teleop_tests
