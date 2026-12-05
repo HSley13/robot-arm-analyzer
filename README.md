@@ -21,7 +21,7 @@ A humanoid robot on a mobile lift base, simulated in real time. You put objects 
 - **Rigid-body dynamics written from scratch.** Denavit-Hartenberg kinematics, Jacobian statics and recursive Newton-Euler dynamics on a moving base. Tests check the physics against itself: statics equals dynamics at rest, gravity + inertia + Coriolis add up to the total, the body's motion matches its numerically differentiated path.
 - **Reports like factory equipment.** Joint loads, alarms, state and per-cycle reports over MQTT, in a Unified Namespace, to a live dashboard; the broker announces the robot offline if the app dies. [More](#reports-like-factory-equipment-mqtt)
 - **AI, measured honestly.** A neural network trained to imitate the physics, with its per-joint error published, and the measurement that the exact closed form is about 7× faster, so the network never makes a safety decision. Webcam teleoperation with shared autonomy that guesses which object you're reaching for. [More](#where-the-ai-is)
-- **Built like production code.** A C++17 physics core with no Qt dependency, a Qt Quick 3D app, 464 tests, and CI on Linux and macOS.
+- **Built like production code.** A C++17 physics core with no Qt dependency, a Qt Quick 3D app, 465 tests, and CI on Linux and macOS.
 
 ![The live cell dashboard: state, health, cycle time against the takt, parts per hour, and each joint's load](image/10-dashboard.png)
 
@@ -375,7 +375,7 @@ Only the commands are recorded, no camera images. `--record-dir DIR` records som
 | **Qt WebSockets** | the bridge that lets outside programs (the webcam control) drive the robot |
 | **Qt MQTT · Mosquitto · MQTT.js** | telemetry to the plant: joint loads, alarms, state and cycle reports, and the live dashboard |
 | **nlohmann/json** | robot configs and network weights |
-| **GoogleTest · unittest** | 464 unit and integration tests (C++ and Python) |
+| **GoogleTest · unittest** | 465 unit and integration tests (C++ and Python) |
 | **CMake** | build (with `qt_add_qml_module`) |
 
 ---
@@ -441,7 +441,7 @@ ctest --test-dir build
 
 GitHub Actions runs them on every push to `main` and every pull request: the core and its tests on Linux without Qt, and everything on macOS with Homebrew's Qt (`.github/workflows/ci.yml`).
 
-464 tests (402 C++ in 30 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing, linear (MoveL) paths, clearance checks, work-cell cycles, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, the MQTT telemetry messages (topics, alarms and their hysteresis, cycle peak and RMS), starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
+465 tests (402 C++ in 30 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing, linear (MoveL) paths, clearance checks, work-cell cycles, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, the MQTT telemetry messages (topics, alarms and their hysteresis, cycle peak and RMS), starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
 
 ## Retraining the neural network
 
