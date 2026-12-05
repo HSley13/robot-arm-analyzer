@@ -3,6 +3,7 @@
 #include "qml_singleton.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 #include "arm_controller.hpp"
@@ -144,6 +145,9 @@ TaskController::TaskController(ArmController *arm, HandController *hand, QObject
   _arm->setBaseTiltDegrees(0.0);
   addTable(QStringLiteral("table"), 0.50, -0.575); // in front and to the robot's left
   _status.clear();
+  setLiveClock([]() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  });
 
   // Advance by real elapsed time, so the motion keeps its speed even if
   // the window renders slowly; capped so a long stall doesn't teleport.
@@ -770,11 +774,15 @@ bool TaskController::reachToPointing(double x, double y, double z, double handAn
 }
 
 bool TaskController::guidedReach(double x, double y, double z, double handAngleRadians) {
-  const double seconds = _liveClock.isValid() ? static_cast<double>(_liveClock.restart()) / 1000.0 : 0.0;
-  if (!_liveClock.isValid()) {
-    _liveClock.start();
-  }
+  const double now = _liveClock();
+  const double seconds = std::isnan(_lastLive) ? 0.0 : now - _lastLive;
+  _lastLive = now;
   return guidedReach(x, y, z, handAngleRadians, seconds);
+}
+
+void TaskController::setLiveClock(std::function<double()> clock) {
+  _liveClock = std::move(clock);
+  _lastLive = std::numeric_limits<double>::quiet_NaN();
 }
 
 bool TaskController::guidedReach(double x, double y, double z, double handAngleRadians, double seconds) {

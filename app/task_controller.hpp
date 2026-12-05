@@ -2,6 +2,7 @@
 
 #include <deque>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -301,6 +302,9 @@ public:
   // guidedReach with the time since the previous call given, not
   // measured - for tests.
   bool guidedReach(double x, double y, double z, double handAngleRadians, double seconds);
+  // The clock guidedReach measures the time between calls with, in
+  // seconds (a steady wall clock by default) - tests step their own.
+  void setLiveClock(std::function<double()> clock);
   // reachLeft with whether the left arm steers the body given - for tests.
   bool reachLeft(double x, double y, double z, double handAngleRadians, bool leads);
 
@@ -555,7 +559,10 @@ private:
   Intent _guess;
   double _assistStrength = 0.0;
   int _finishingId = -1;
-  QElapsedTimer _liveClock;
+  // The live-input clock (setLiveClock) and its reading at the last
+  // guidedReach (NaN before the first).
+  std::function<double()> _liveClock;
+  double _lastLive = std::numeric_limits<double>::quiet_NaN();
 
   // The left arm (see setLeftArm): its goal (joint values), roll, what it
   // holds, its grip, the object it's moving in to grab, and when the right
