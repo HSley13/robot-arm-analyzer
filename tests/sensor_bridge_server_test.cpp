@@ -10,7 +10,6 @@
 #include <QFile>
 #include <QJsonObject>
 #include <QTemporaryDir>
-#include <QThread>
 #include <QTimer>
 #include <QWebSocket>
 
@@ -111,6 +110,8 @@ TEST(SensorBridge, AssistCanBeSwitchedOffAndOn) {
 TEST(SensorBridge, ReachIsAssisted) {
   // Heading for a bottle over the wire: the app's guess follows.
   Rig rig;
+  double now = 0.0; // the guess runs on time between messages: step it here
+  rig.task.setLiveClock([&now]() { return now; });
   const int bottle = rig.task.addObject("bottle", 0.0, 0.62, 0.30);
   for (int i = 0; i <= 30; i++) {
     const double t = i / 30.0;
@@ -118,9 +119,32 @@ TEST(SensorBridge, ReachIsAssisted) {
                                  .arg(0.40 + 0.12 * t)
                                  .arg(0.65 - 0.53 * t));
     rig.task.advance(1.0 / 30.0);
-    QThread::msleep(33); // the guess runs on real time between messages
+    now += 1.0 / 30.0;
   }
   EXPECT_EQ(rig.task.intentId(), bottle);
+}
+
+TEST(SensorBridge, AfterALongGapTheGuessStartsAfresh) {
+  // The person left the camera's view for a second: what they seemed to
+  // be heading for before says nothing about what they want now.
+  Rig rig;
+  double now = 0.0;
+  rig.task.setLiveClock([&now]() { return now; });
+  rig.task.addObject("bottle", 0.0, 0.62, 0.30);
+  const auto reach = [&](double t) {
+    rig.bridge.handleMessage(QStringLiteral(R"({"type": "reach", "x": %1, "y": %2, "z": 0.30})")
+                                 .arg(0.40 + 0.12 * t)
+                                 .arg(0.65 - 0.53 * t));
+  };
+  for (int i = 0; i <= 30; i++) {
+    reach(i / 30.0);
+    rig.task.advance(1.0 / 30.0);
+    now += 1.0 / 30.0;
+  }
+  ASSERT_NE(rig.task.intentId(), -1);
+  now += 1.0;
+  reach(1.0);
+  EXPECT_EQ(rig.task.intentId(), -1);
 }
 
 TEST(SensorBridge, PreviewPicturesArePassedOn) {
