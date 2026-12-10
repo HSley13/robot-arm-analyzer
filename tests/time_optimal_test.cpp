@@ -146,3 +146,41 @@ TEST(TimeOptimal, ASpeedOverrideStretchesTheSameMotion) {
     EXPECT_NEAR(slow.dds, 0.25 * fast.dds, 1e-12);
   }
 }
+
+TEST(TimeOptimal, SmoothingRampsEverySwitch) {
+  // The bang-bang move above (|sddot| <= 1, 2 s) averaged over 0.5 s:
+  // 0.5 s longer, at rest at the same ends, within the same bounds, and
+  // the flip from +1 to -1 at half-way now a ramp - jerk at most 2 / 0.5.
+  const std::vector<double> grid = unit_grid(100);
+  const PathTiming fast = time_optimal_timing(grid, std::vector<PathConstraints>(grid.size(), limits(1.0)));
+  const PathTiming smooth = robotarm::smoothed(fast, 0.5);
+  ASSERT_TRUE(smooth.ok);
+  EXPECT_NEAR(smooth.duration(), 2.5, 1e-9);
+  EXPECT_DOUBLE_EQ(smooth.s.front(), 0.0);
+  EXPECT_DOUBLE_EQ(smooth.s.back(), 1.0);
+  EXPECT_EQ(smooth.x.front(), 0.0);
+  EXPECT_EQ(smooth.x.back(), 0.0);
+  double jerk = 0.0;
+  for (size_t k = 0; k < smooth.u.size(); k++) {
+    EXPECT_LE(std::abs(smooth.u[k]), 1.0 + 1e-6);
+    EXPECT_LE(std::sqrt(smooth.x[k]), 1.0 + 1e-6);
+    EXPECT_LT(smooth.s[k], smooth.s[k + 1]);
+    if (k > 0) {
+      jerk = std::max(jerk, std::abs(smooth.u[k] - smooth.u[k - 1]) / (smooth.times[k] - smooth.times[k - 1]));
+    }
+  }
+  EXPECT_LE(jerk, 4.0 * 1.01);
+  EXPECT_GT(jerk, 3.5); // the flip does take the whole budget
+  // In the middle of the flip, half-way through it: sddot 0, at the
+  // middle of the path (the move is symmetric).
+  EXPECT_NEAR(sample(smooth, 1.25).dds, 0.0, 0.01);
+  EXPECT_NEAR(sample(smooth, 1.25).s, 0.5, 1e-3);
+}
+
+TEST(TimeOptimal, SmoothingNothingChangesNothing) {
+  const std::vector<double> grid = unit_grid(50);
+  const PathTiming fast = time_optimal_timing(grid, std::vector<PathConstraints>(grid.size(), limits(1.0)));
+  const PathTiming same = robotarm::smoothed(fast, 0.0);
+  EXPECT_EQ(same.times, fast.times);
+  EXPECT_EQ(same.u, fast.u);
+}

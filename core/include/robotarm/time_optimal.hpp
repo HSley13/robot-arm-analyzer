@@ -89,4 +89,25 @@ PathState sample(const PathTiming &timing, double t);
 // timing that met its limits still does.
 PathTiming slowed(const PathTiming &timing, double speed);
 
+// The same timing with its sddot ramped instead of switched: s(t)
+// averaged over the last `window` seconds (a moving-average filter - what
+// a robot controller's acceleration smoothing, Fanuc's ACC2 or KUKA's jerk
+// limit, does to a move).
+//
+// A time-optimal timing is bang-bang: sddot jumps between its extremes,
+// so jerk (d sddot / dt) is unbounded - every switch is a knock through
+// the gearboxes and a shake of the part. Averaged, sdot becomes the
+// average of the old sdot over the window and sddot the average of the
+// old sddot, so each jump turns into a ramp `window` long: jerk is at
+// most (the jump) / window. The move takes `window` longer and still
+// starts and ends at rest at the same ends; where the old one stayed
+// within a speed or acceleration bound that is the same all along the
+// path, the averages do too (anything else - torques, curved paths -
+// needs checking: jerk_limited_path).
+//
+// Sampled every `step` seconds (at most; it divides the duration evenly):
+// sdot exactly, s and sddot so that the result is consistent - x = sdot^2
+// and u = the change of sdot across each step.
+PathTiming smoothed(const PathTiming &timing, double window, double step = 0.002);
+
 } // namespace robotarm
