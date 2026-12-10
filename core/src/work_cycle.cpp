@@ -208,7 +208,7 @@ CyclePlan plan_work_cycle(const ArmConfig &config, const BodyGeometry &body, con
     step.to = step.path.end();
     step.payload_kg = mass;
     const TimedMove timed =
-        time_optimal_path(config, body, step.path, mass, body.shoulder_lateral, limits, load_limit);
+        jerk_limited_path(config, body, step.path, mass, body.shoulder_lateral, limits, load_limit);
     step.clearance = path_clearance(config, body, step.path, obstacles, mass > 0.0 ? &part : nullptr, shape);
     char reason[200] = "";
     if (!timed.ok) {
@@ -227,7 +227,9 @@ CyclePlan plan_work_cycle(const ArmConfig &config, const BodyGeometry &body, con
       plan.reason = reason;
     }
     step.timing = timed.timing;
+    step.time_optimal_seconds = timed.time_optimal_seconds;
     plan.move_seconds += timed.timing.duration();
+    plan.time_optimal_move_seconds += timed.time_optimal_seconds;
     plan.steps.push_back(step);
   };
   auto hold = [&](const std::string &name, const BodyPose &at, double seconds, double mass) {
@@ -365,16 +367,25 @@ std::string cycle_limit(const ArmConfig &config, const BodyGeometry &body, const
 
 double max_payload_for_cycle_time(const ArmConfig &config, const BodyGeometry &body, const WorkCell &cell,
                                   double seconds, const MotionLimits &limits, double load_limit, double max_kg,
-                                  double tolerance) {
+                                  double tolerance, double step) {
   auto keeps_up = [&](double kg) { return cycle_limit(config, body, cell, kg, seconds, limits, load_limit).empty(); };
-  if (!keeps_up(0.0)) {
+  double light = -1.0; // the heaviest that keeps up so far
+  double heavy = max_kg;
+  bool stopped = false;
+  for (double kg = 0.0; kg <= max_kg && !stopped; kg += step) {
+    if (keeps_up(kg)) {
+      light = kg;
+    } else if (light >= 0.0) {
+      heavy = kg;
+      stopped = true;
+    }
+  }
+  if (light < 0.0) {
     return 0.0;
   }
-  if (keeps_up(max_kg)) {
+  if (!stopped && keeps_up(max_kg)) {
     return max_kg;
   }
-  double light = 0.0;
-  double heavy = max_kg;
   while (heavy - light > tolerance) {
     const double mid = 0.5 * (light + heavy);
     (keeps_up(mid) ? light : heavy) = mid;

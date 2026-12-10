@@ -241,6 +241,8 @@ void note_loads(const ArmConfig &config, const Eigen::VectorXd &tau, double t, M
   }
 }
 
+constexpr double kStill = 1e-12; // a rate this small is no motion at all
+
 // One degree of freedom at a path point: how fast it changes per unit s,
 // how that changes, and its limits.
 struct Dof {
@@ -248,54 +250,52 @@ struct Dof {
   double acceleration;
   double max_speed;
   double max_acceleration;
+  double max_jerk; // 0: none
 };
 
 std::vector<Dof> dofs_at(const PathPoint &point, const MotionLimits &limits) {
   std::vector<Dof> dofs = {
-      {point.body_velocity.yaw, point.body_acceleration.yaw, limits.body_speed.yaw, limits.body_acceleration.yaw},
+      {point.body_velocity.yaw, point.body_acceleration.yaw, limits.body_speed.yaw, limits.body_acceleration.yaw,
+       limits.body_jerk.yaw},
       {point.body_velocity.hip_height, point.body_acceleration.hip_height, limits.body_speed.hip_height,
-       limits.body_acceleration.hip_height},
+       limits.body_acceleration.hip_height, limits.body_jerk.hip_height},
       {point.body_velocity.hip_bend, point.body_acceleration.hip_bend, limits.body_speed.hip_bend,
-       limits.body_acceleration.hip_bend},
-      {point.roll_velocity, point.roll_acceleration, limits.roll_speed, limits.roll_acceleration}};
+       limits.body_acceleration.hip_bend, limits.body_jerk.hip_bend},
+      {point.roll_velocity, point.roll_acceleration, limits.roll_speed, limits.roll_acceleration, limits.roll_jerk}};
   for (size_t i = 0; i < point.arm_velocity.size(); i++) {
-    dofs.push_back({point.arm_velocity[i], point.arm_acceleration[i], limits.joint_speed, limits.joint_acceleration});
+    dofs.push_back({point.arm_velocity[i], point.arm_acceleration[i], limits.joint_speed, limits.joint_acceleration,
+                    limits.joint_jerk});
   }
   return dofs;
 }
 
-} // namespace
+// A path's time-optimal problem: each grid point's torque rows (torque =
+// a*sddot + b*sdot^2 + c) and full constraints, and the worst joint
+// holding still anywhere on it.
+struct PathProblem {
+  bool moves = false;
+  std::vector<Eigen::VectorXd> a, b, c;
+  std::vector<PathConstraints> constraints;
+  MoveLoads at_rest;
+};
 
-TimedMove time_optimal_path(const ArmConfig &config, const BodyGeometry &body, const MovePath &path,
-                            double payload_mass, double shoulder_lateral, const MotionLimits &limits,
-                            double load_limit, bool mirrored) {
+PathProblem path_problem(const ArmConfig &config, const BodyGeometry &body, const MovePath &path,
+                         double payload_mass, double shoulder_lateral, const MotionLimits &limits, double load_limit,
+                         bool mirrored) {
   constexpr double kNone = std::numeric_limits<double>::infinity();
-  constexpr double kStill = 1e-12;
   const size_t n = config.joints.size();
   const ArmModel arm = to_arm_model(config);
   const std::vector<LinkInertial> links = to_link_inertials(config);
 
-  TimedMove result;
-  bool moves = false;
+  PathProblem problem;
   for (const PathPoint &point : path.points()) {
     for (const Dof &dof : dofs_at(point, limits)) {
-      moves = moves || std::abs(dof.velocity) > kStill || std::abs(dof.acceleration) > kStill;
+      problem.moves = problem.moves || std::abs(dof.velocity) > kStill || std::abs(dof.acceleration) > kStill;
     }
   }
-  if (!moves) {
-    // Nothing moves: done before it starts.
-    result.ok = true;
-    result.timing.ok = true;
-    result.timing.s = {0.0, 1.0};
-    result.timing.x = {0.0, 0.0};
-    result.timing.u = {0.0};
-    result.timing.times = {0.0, 0.0};
-    return result;
+  if (!problem.moves) {
+    return problem;
   }
-
-  std::vector<PathConstraints> constraints;
-  std::vector<Eigen::VectorXd> a_rows, b_rows, c_rows;
-  MoveLoads at_rest; // the worst joint holding still anywhere on the way
   for (size_t k = 0; k < path.grid().size(); k++) {
     const PathPoint &point = path.points()[k];
     const Eigen::VectorXd c = path_torques(arm, links, body, point, 0.0, 0.0, payload_mass, shoulder_lateral, mirrored);
@@ -303,10 +303,10 @@ TimedMove time_optimal_path(const ArmConfig &config, const BodyGeometry &body, c
         path_torques(arm, links, body, point, 0.0, 1.0, payload_mass, shoulder_lateral, mirrored) - c;
     const Eigen::VectorXd b =
         path_torques(arm, links, body, point, 1.0, 0.0, payload_mass, shoulder_lateral, mirrored) - c;
-    note_loads(config, c, path.grid()[k], at_rest);
-    a_rows.push_back(a);
-    b_rows.push_back(b);
-    c_rows.push_back(c);
+    note_loads(config, c, path.grid()[k], problem.at_rest);
+    problem.a.push_back(a);
+    problem.b.push_back(b);
+    problem.c.push_back(c);
 
     // Each joint's torque, then the motion limits: a speed limit is one on
     // sdot^2 (the tightest counts); an acceleration limit is one on sddot
@@ -360,26 +360,182 @@ TimedMove time_optimal_path(const ArmConfig &config, const BodyGeometry &body, c
     rows.c = Eigen::Map<Eigen::VectorXd>(rc.data(), static_cast<Eigen::Index>(rc.size()));
     rows.lower = Eigen::Map<Eigen::VectorXd>(lower.data(), static_cast<Eigen::Index>(lower.size()));
     rows.upper = Eigen::Map<Eigen::VectorXd>(upper.data(), static_cast<Eigen::Index>(upper.size()));
-    constraints.push_back(rows);
+    problem.constraints.push_back(rows);
   }
+  return problem;
+}
 
-  result.timing = time_optimal_timing(path.grid(), constraints);
+// Done before it starts: a move where nothing moves.
+TimedMove standing_move() {
+  TimedMove result;
+  result.ok = true;
+  result.timing.ok = true;
+  result.timing.s = {0.0, 1.0};
+  result.timing.x = {0.0, 0.0};
+  result.timing.u = {0.0};
+  result.timing.times = {0.0, 0.0};
+  return result;
+}
+
+TimedMove solve(const ArmConfig &config, const MovePath &path, const PathProblem &problem) {
+  TimedMove result;
+  result.timing = time_optimal_timing(path.grid(), problem.constraints);
   result.ok = result.timing.ok;
   if (!result.ok) {
-    result.loads = at_rest;
+    result.loads = problem.at_rest;
     result.loads.worst_time = 0.0; // that was s along the way, not a time - there's no timing
     return result;
   }
   // The loads along it come free: each segment's torques at its two ends,
   // with the sddot it uses and the sdot^2 there.
   const PathTiming &timing = result.timing;
+  result.time_optimal_seconds = timing.duration();
   for (size_t k = 0; k + 1 < path.grid().size(); k++) {
     for (const size_t end : {k, k + 1}) {
-      note_loads(config, a_rows[end] * timing.u[k] + b_rows[end] * timing.x[end] + c_rows[end], timing.times[end],
-                 result.loads);
+      note_loads(config, problem.a[end] * timing.u[k] + problem.b[end] * timing.x[end] + problem.c[end],
+                 timing.times[end], result.loads);
     }
   }
   return result;
+}
+
+// How much of its limits a timing (on any grid - a smoothed one's own)
+// uses along a path: the worst degree of freedom's jerk, and speed or
+// acceleration, as a fraction of its limit, and the joints' loads (torques
+// from the problem's rows, interpolated between the path's grid points).
+// Each segment's sddot is checked at both of its ends, as the solver's;
+// jerk is the change of a degree of freedom's acceleration from one
+// segment's middle to the next.
+struct Usage {
+  double jerk = 0.0;
+  double motion = 0.0;
+  MoveLoads loads;
+};
+
+Usage usage(const ArmConfig &config, const MovePath &path, const PathProblem &problem, const PathTiming &timing,
+            const MotionLimits &limits) {
+  const std::vector<double> &grid = path.grid();
+  auto torques = [&](double s, double dds, double x) {
+    const size_t k = std::min<size_t>(
+        static_cast<size_t>(std::upper_bound(grid.begin(), grid.end(), s) - grid.begin()), grid.size() - 1);
+    const size_t i = k == 0 ? 0 : k - 1;
+    const double t = grid[k] > grid[i] ? std::clamp((s - grid[i]) / (grid[k] - grid[i]), 0.0, 1.0) : 0.0;
+    auto lerp = [&](const std::vector<Eigen::VectorXd> &rows) { return ((1.0 - t) * rows[i] + t * rows[k]).eval(); };
+    return (lerp(problem.a) * dds + lerp(problem.b) * x + lerp(problem.c)).eval();
+  };
+
+  Usage use;
+  const size_t segments = timing.u.size();
+  std::vector<std::vector<Dof>> at_ends;
+  for (size_t k = 0; k <= segments; k++) {
+    at_ends.push_back(dofs_at(path.at(timing.s[k]), limits));
+  }
+  std::vector<double> previous;
+  double previous_mid = 0.0;
+  for (size_t k = 0; k < segments; k++) {
+    const double u = timing.u[k];
+    for (const size_t end : {k, k + 1}) {
+      const double x = timing.x[end];
+      note_loads(config, torques(timing.s[end], u, x), timing.times[end], use.loads);
+      for (const Dof &dof : at_ends[end]) {
+        use.motion = std::max(use.motion, std::abs(dof.velocity) * std::sqrt(x) / dof.max_speed);
+        use.motion = std::max(use.motion, std::abs(dof.velocity * u + dof.acceleration * x) / dof.max_acceleration);
+      }
+    }
+    // Each degree of freedom's acceleration across the segment's middle.
+    const std::vector<Dof> mid = dofs_at(path.at(0.5 * (timing.s[k] + timing.s[k + 1])), limits);
+    const double x = 0.5 * (timing.x[k] + timing.x[k + 1]);
+    const double t = 0.5 * (timing.times[k] + timing.times[k + 1]);
+    std::vector<double> acceleration;
+    for (const Dof &dof : mid) {
+      acceleration.push_back(dof.velocity * u + dof.acceleration * x);
+    }
+    if (!previous.empty() && t > previous_mid) {
+      for (size_t i = 0; i < mid.size(); i++) {
+        if (mid[i].max_jerk > 0.0) {
+          use.jerk = std::max(use.jerk, std::abs(acceleration[i] - previous[i]) / (t - previous_mid) / mid[i].max_jerk);
+        }
+      }
+    }
+    previous = std::move(acceleration);
+    previous_mid = t;
+  }
+  return use;
+}
+
+} // namespace
+
+TimedMove time_optimal_path(const ArmConfig &config, const BodyGeometry &body, const MovePath &path,
+                            double payload_mass, double shoulder_lateral, const MotionLimits &limits,
+                            double load_limit, bool mirrored) {
+  const PathProblem problem =
+      path_problem(config, body, path, payload_mass, shoulder_lateral, limits, load_limit, mirrored);
+  return problem.moves ? solve(config, path, problem) : standing_move();
+}
+
+TimedMove jerk_limited_path(const ArmConfig &config, const BodyGeometry &body, const MovePath &path,
+                            double payload_mass, double shoulder_lateral, const MotionLimits &limits,
+                            double load_limit, bool mirrored) {
+  const PathProblem problem =
+      path_problem(config, body, path, payload_mass, shoulder_lateral, limits, load_limit, mirrored);
+  if (!problem.moves) {
+    return standing_move();
+  }
+  const TimedMove fast = solve(config, path, problem);
+  if (!fast.ok) {
+    return fast;
+  }
+  const Usage bang_bang = usage(config, path, problem, fast.timing, limits);
+  if (bang_bang.jerk <= 1.0) {
+    return fast; // no limit, or none it breaks
+  }
+  // What the fastest move itself reaches (its limits, give or take the
+  // solver's rounding) is what the smoothed one may.
+  const double motion_cap = std::max(1.0, bang_bang.motion) + 1e-3;
+  const double load_cap = std::max(load_limit, bang_bang.loads.peak_load_ratio) + 1e-3;
+
+  // The window: jerk falls about as 1 / window, so window * jerk lands
+  // near the shortest one within the limit in a step or two. Start from
+  // the longest time any degree of freedom takes to reach full
+  // acceleration at its jerk limit.
+  double window = 0.0;
+  for (const Dof &dof : dofs_at(path.points().front(), limits)) {
+    if (dof.max_jerk > 0.0) {
+      window = std::max(window, dof.max_acceleration / dof.max_jerk);
+    }
+  }
+  double speed = 1.0;
+  for (int attempt = 0; attempt < 80; attempt++, speed *= 0.97) {
+    const PathTiming base = slowed(fast.timing, speed);
+    double shortest = std::numeric_limits<double>::infinity();
+    TimedMove best;
+    for (int i = 0; i < 10 && window > 0.0; i++) {
+      const PathTiming candidate = smoothed(base, window);
+      const Usage use = usage(config, path, problem, candidate, limits);
+      if (use.jerk <= 1.0 && window < shortest) {
+        shortest = window;
+        best.ok = use.motion <= motion_cap && use.loads.peak_load_ratio <= load_cap;
+        best.timing = candidate;
+        best.loads = use.loads;
+        best.time_optimal_seconds = fast.time_optimal_seconds;
+      }
+      const double next = window * std::max(use.jerk, 0.25) * 1.01;
+      if (std::abs(next - window) < 1e-4) {
+        break;
+      }
+      window = next;
+    }
+    if (best.ok) {
+      return best;
+    }
+    // The ramps break a torque or motion limit (a curved or torque-bound
+    // move), or no window was short enough: a little slower, as an
+    // override would, and again.
+    if (std::isfinite(shortest)) {
+      window = shortest;
+    }
+  }
+  return fast; // not reached in practice: slowed enough, the averages keep every limit
 }
 
 } // namespace robotarm

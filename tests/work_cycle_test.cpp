@@ -3,6 +3,7 @@
 // the takt exactly, the loads behave (RMS under peak, slower and lighter
 // load less, never past the 90 % the moves are timed for), and the
 // heaviest part found is the edge of what keeps up.
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -15,6 +16,7 @@ using robotarm::ArmConfig;
 using robotarm::BodyGeometry;
 using robotarm::CycleLoads;
 using robotarm::CyclePlan;
+using robotarm::CycleStep;
 using robotarm::WorkCell;
 
 namespace {
@@ -39,7 +41,7 @@ double rms_of_first_joint(const ArmConfig &config, const WorkCell &cell, double 
 TEST(WorkCell, LoadsTheShippedCell) {
   const WorkCell cell = shipped_cell();
   EXPECT_DOUBLE_EQ(cell.payload_kg, 2.0);
-  EXPECT_DOUBLE_EQ(cell.takt_seconds, 5.0);
+  EXPECT_DOUBLE_EQ(cell.takt_seconds, 5.5);
   EXPECT_EQ(cell.pick.kind, "counter");
   EXPECT_NEAR(cell.pick_point().y(), 0.92 + 0.125, 1e-12);
 }
@@ -137,7 +139,7 @@ TEST(WorkCycle, LoadsBehave) {
 }
 
 TEST(WorkCycle, TheHeaviestPartIsTheEdgeOfKeepingUp) {
-  // At the 5 s takt, time runs out first: a heavier part's moves slow
+  // At the 5.5 s takt, time runs out first: a heavier part's moves slow
   // down (its joints reach 90 % of their peak) until the cycle is too long.
   const ArmConfig config = warehouse_arm();
   const WorkCell cell = shipped_cell();
@@ -145,7 +147,59 @@ TEST(WorkCycle, TheHeaviestPartIsTheEdgeOfKeepingUp) {
   ASSERT_GT(heaviest, cell.payload_kg);
   EXPECT_EQ(robotarm::cycle_limit(config, BodyGeometry(), cell, heaviest, cell.takt_seconds), "");
   const std::string past = robotarm::cycle_limit(config, BodyGeometry(), cell, heaviest + 0.1, cell.takt_seconds);
-  EXPECT_NE(past.find("over the 5.00 s takt"), std::string::npos) << past;
+  EXPECT_NE(past.find("over the 5.50 s takt"), std::string::npos) << past;
+}
+
+TEST(WorkCycle, AnEmptyGripperBeingSlowerDoesntHideTheHeaviestPart) {
+  // Each payload gets its own least-loaded poses, and with nothing in the
+  // gripper they make a slower cycle than a 2 kg part's: at a takt between
+  // the two the empty gripper can't keep up, the part can - and the search
+  // still finds how much heavier it could be.
+  const ArmConfig config = warehouse_arm();
+  const WorkCell cell = shipped_cell();
+  const double empty = robotarm::plan_work_cycle(config, BodyGeometry(), cell, 0.0).fastest_seconds();
+  const double part = robotarm::plan_work_cycle(config, BodyGeometry(), cell, 2.0).fastest_seconds();
+  ASSERT_GT(empty, part + 0.05);
+  const double takt = 0.5 * (empty + part);
+  ASSERT_NE(robotarm::cycle_limit(config, BodyGeometry(), cell, 0.0, takt), "");
+  ASSERT_EQ(robotarm::cycle_limit(config, BodyGeometry(), cell, 2.0, takt), "");
+  const double heaviest = robotarm::max_payload_for_cycle_time(config, BodyGeometry(), cell, takt);
+  EXPECT_GE(heaviest, 2.0);
+  EXPECT_EQ(robotarm::cycle_limit(config, BodyGeometry(), cell, heaviest, takt), "");
+  EXPECT_NE(robotarm::cycle_limit(config, BodyGeometry(), cell, heaviest + 0.1, takt), "");
+}
+
+TEST(WorkCycle, EveryMoveRampsItsAccelerations) {
+  // Each move within the joints' jerk limit (checked over 10 ms spans of
+  // the timing as played), so a little slower than bang-bang.
+  const ArmConfig config = warehouse_arm();
+  const WorkCell cell = shipped_cell();
+  const CyclePlan plan = robotarm::plan_work_cycle(config, BodyGeometry(), cell, cell.payload_kg);
+  ASSERT_TRUE(plan.ok) << plan.reason;
+  EXPECT_GT(plan.move_seconds, plan.time_optimal_move_seconds + 0.2);
+  const robotarm::MotionLimits limits;
+  for (const CycleStep &step : plan.steps) {
+    if (step.hold_seconds > 0.0) {
+      continue;
+    }
+    EXPECT_GT(step.timing.duration(), step.time_optimal_seconds) << step.name;
+    auto accelerations = [&](double t) {
+      const robotarm::PathState state = robotarm::sample(step.timing, t);
+      const robotarm::PathPoint point = step.path.at(state.s);
+      std::vector<double> result;
+      for (size_t j = 0; j < point.arm_velocity.size(); j++) {
+        result.push_back(point.arm_velocity[j] * state.dds + point.arm_acceleration[j] * state.ds * state.ds);
+      }
+      return result;
+    };
+    for (double t = -0.01; t < step.timing.duration(); t += 0.002) {
+      const std::vector<double> before = accelerations(t);
+      const std::vector<double> after = accelerations(t + 0.01);
+      for (size_t j = 0; j < before.size(); j++) {
+        EXPECT_LE(std::abs(after[j] - before[j]) / 0.01, limits.joint_jerk * 1.03) << step.name << " at " << t;
+      }
+    }
+  }
 }
 
 TEST(WorkCycle, AtASlowerTaktTheMotorsHeatIsTheLimit) {

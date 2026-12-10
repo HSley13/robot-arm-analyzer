@@ -1279,7 +1279,7 @@ double TaskController::stepDuration(const BodyPose &from, const BodyPose &to) co
 
 std::optional<PathTiming> TaskController::heldMoveTiming(const BodyPose &from, const BodyPose &to, double mass,
                                                           QString &reason) const {
-  const TimedMove move = time_optimal_move(_arm->config(), _geometry, from, to, mass, _geometry.shoulder_lateral,
+  const TimedMove move = jerk_limited_move(_arm->config(), _geometry, from, to, mass, _geometry.shoulder_lateral,
                                            kLimits, kMoveLoadLimit);
   if (move.ok) {
     return move.timing;
@@ -1724,7 +1724,8 @@ void TaskController::runSteps(double seconds) {
 
     // Minimum-jerk easing: starts and stops gently, like a real joint -
     // speed and acceleration both start and end at zero. A held move
-    // follows its time-optimal timing instead: as fast as its loads allow.
+    // follows its jerk-limited timing instead: as fast as its loads allow,
+    // its accelerations ramped.
     const double u = step.duration > 0.0 ? std::clamp(_stepElapsed / step.duration, 0.0, 1.0) : 1.0;
     double s = 0.0;
     double rate = 0.0;

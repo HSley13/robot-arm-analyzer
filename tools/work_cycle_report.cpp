@@ -103,6 +103,7 @@ int main(int argc, char **argv) {
     report["payload_kg"] = cell.payload_kg;
     report["takt_seconds"] = cell.takt_seconds;
     report["fastest_cycle_seconds"] = plan.fastest_seconds();
+    report["jerk_limit_cost_seconds"] = plan.move_seconds - plan.time_optimal_move_seconds;
     report["meets_takt"] = speed > 0.0;
     report["speed_override"] = speed;
     report["parts_per_hour"] = 3600.0 / (speed > 0.0 ? cell.takt_seconds : plan.fastest_seconds());
@@ -140,6 +141,8 @@ int main(int argc, char **argv) {
               cell.takt_seconds);
   std::printf("Fastest cycle:  %.2f s (moves %.2f s + gripper %.2f s) = %.0f parts/h\n", plan.fastest_seconds(),
               plan.move_seconds, plan.hold_seconds, 3600.0 / plan.fastest_seconds());
+  std::printf("Jerk limits:    the moves' acceleration ramps cost %.2f s (time-optimal, bang-bang: moves %.2f s)\n",
+              plan.move_seconds - plan.time_optimal_move_seconds, plan.time_optimal_move_seconds);
   if (speed > 0.0) {
     std::printf("At the takt:    %.2f s at a %.0f %% speed override = %.0f parts/h\n\n", at_takt.cycle_seconds,
                 100.0 * speed, 3600.0 / cell.takt_seconds);

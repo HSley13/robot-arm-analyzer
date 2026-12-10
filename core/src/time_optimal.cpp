@@ -195,4 +195,40 @@ PathTiming slowed(const PathTiming &timing, double speed) {
   return result;
 }
 
+PathTiming smoothed(const PathTiming &timing, double window, double step) {
+  if (!timing.ok || window <= 0.0 || timing.duration() <= 0.0) {
+    return timing;
+  }
+  const double total = timing.duration() + window;
+  const size_t n = std::max<size_t>(2, static_cast<size_t>(std::ceil(total / step)));
+  const double dt = total / static_cast<double>(n);
+  // sdot of the average of s over [t - window, t].
+  std::vector<double> v(n + 1, 0.0);
+  for (size_t k = 1; k < n; k++) {
+    const double t = dt * static_cast<double>(k);
+    v[k] = std::max(0.0, (sample(timing, t).s - sample(timing, t - window).s) / window);
+  }
+  // s by the trapezoid rule, scaled to land exactly on the end (sdot and
+  // sddot with it, which keeps the three consistent).
+  std::vector<double> s(n + 1, timing.s.front());
+  for (size_t k = 0; k < n; k++) {
+    s[k + 1] = s[k] + 0.5 * (v[k] + v[k + 1]) * dt;
+  }
+  const double scale = (timing.s.back() - timing.s.front()) / (s[n] - s[0]);
+  PathTiming result;
+  result.ok = true;
+  for (size_t k = 0; k <= n; k++) {
+    s[k] = timing.s.front() + scale * (s[k] - timing.s.front());
+    v[k] *= scale;
+    result.times.push_back(dt * static_cast<double>(k));
+    result.x.push_back(v[k] * v[k]);
+  }
+  s[n] = timing.s.back();
+  for (size_t k = 0; k < n; k++) {
+    result.u.push_back((v[k + 1] - v[k]) / dt);
+  }
+  result.s = std::move(s);
+  return result;
+}
+
 } // namespace robotarm

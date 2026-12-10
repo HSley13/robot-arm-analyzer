@@ -16,12 +16,12 @@ A humanoid robot on a mobile lift base, simulated in real time. You put objects 
 
 ![The warehouse arm running the factory work cell: down onto the part, lift, transfer, place](image/11-work-cell.gif)
 
-- **A factory work cell, sized the way an engineer sizes an arm.** A 2 kg part from an infeed conveyor to a fixture every 5 s (720 parts/h). For each joint: peak torque against the motor's peak rating, RMS torque against its continuous rating (the heat it builds up), and the heaviest part that still keeps the cycle time. [More](#a-factory-work-cell)
-- **Time-optimal motion.** Every move holding a load goes as fast as each joint's torque, speed and acceleration limits allow (TOPP-RA: the timing problem solved as a series of tiny linear programs). Straight-line approaches at the stations (MoveL), joint moves between them (MoveJ), and clearance from the tables and the floor checked along every path.
+- **A factory work cell, sized the way an engineer sizes an arm.** A 2 kg part from an infeed conveyor to a fixture every 5.5 s (655 parts/h). For each joint: peak torque against the motor's peak rating, RMS torque against its continuous rating (the heat it builds up), and the heaviest part that still keeps the cycle time. [More](#a-factory-work-cell)
+- **Time-optimal, jerk-limited motion.** Every move holding a load goes as fast as each joint's torque, speed and acceleration limits allow (TOPP-RA: the timing problem solved as a series of tiny linear programs), then its acceleration switches are ramped to keep each joint's jerk limit, as a robot controller's smoothing does. Straight-line approaches at the stations (MoveL), joint moves between them (MoveJ), and clearance from the tables and the floor checked along every path.
 - **Rigid-body dynamics written from scratch.** Denavit-Hartenberg kinematics, Jacobian statics and recursive Newton-Euler dynamics on a moving base. Tests check the physics against itself: statics equals dynamics at rest, gravity + inertia + Coriolis add up to the total, the body's motion matches its numerically differentiated path.
 - **Reports like factory equipment.** Joint loads, alarms, state and per-cycle reports over MQTT, in a Unified Namespace, to a live dashboard; the broker announces the robot offline if the app dies. [More](#reports-like-factory-equipment-mqtt)
 - **AI, measured honestly.** A neural network trained to imitate the physics, with its per-joint error published, and the measurement that the exact closed form is about 7× faster, so the network never makes a safety decision. Webcam teleoperation with shared autonomy that guesses which object you're reaching for. [More](#where-the-ai-is)
-- **Built like production code.** A C++17 physics core with no Qt dependency, a Qt Quick 3D app, 465 tests, and CI on Linux and macOS.
+- **Built like production code.** A C++17 physics core with no Qt dependency, a Qt Quick 3D app, 472 tests, and CI on Linux and macOS.
 
 ![The live cell dashboard: state, health, cycle time against the takt, parts per hour, and each joint's load](image/10-dashboard.png)
 
@@ -106,31 +106,32 @@ Ten kinds of objects: bottle, can, mug, box, book, ball, traffic cone, potted pl
 
 ![The work cell in the app: the arm setting a part on the fixture, the Work cell card running, every joint's live load](image/09-work-cell.png)
 
-A production cell's pick-and-place job, sized the way an engineer sizes an arm for one. The shipped cell (`config/cells/conveyor_to_fixture.json`) has the warehouse arm take a **2 kg box** from an infeed conveyor (0.92 m high) and set it in a fixture (0.72 m high) a quarter turn away, **one part every 5 s** (the line's takt time). It's programmed the way a robot programmer would set it up:
+A production cell's pick-and-place job, sized the way an engineer sizes an arm for one. The shipped cell (`config/cells/conveyor_to_fixture.json`) has the warehouse arm take a **2 kg box** from an infeed conveyor (0.92 m high) and set it in a fixture (0.72 m high) a quarter turn away, **one part every 5.5 s** (the line's takt time). It's programmed the way a robot programmer would set it up:
 
 - **At the stations, linear moves (MoveL):** the gripper comes straight down onto the part from 10 cm above, and leaves straight up, the arm alone moving. A joint move between the same two poses would bow the gripper sideways (1.8 cm in an earlier version of this cell, against about 2.3 cm of finger clearance around the box). The joints follow exact inverse kinematics along the line; tests check the gripper stays within half a millimetre of it, in the plan and in the running app.
 - **Between the stations, joint moves (MoveJ):** every joint in proportion, the fastest way round.
 - **Every move is checked for clearance all the way along**, not just at its ends: the links and gripper as capsules, the carried part as a box, against both stations and the floor. A cell whose moves would come within 1 cm is refused, with the reason.
-- **Every move is timed time-optimally** (the solver works on curved paths too), then the whole cycle runs at the speed override that just meets the takt, as a robot controller's override would.
+- **Every move is timed time-optimally** (the solver works on curved paths too), **then jerk-limited** (below), then the whole cycle runs at the speed override that just meets the takt, as a robot controller's override would.
 
 `work_cycle_report` prints what the cycle asks of each joint (simulated, from the model's dynamics):
 
 | Joint | Peak torque / **peak** rating | RMS torque / **continuous** rating | Peak during |
 |---|---|---|---|
-| Joint 1 | 35.1 / 90 N·m · **39 %** | 20.2 / 30 N·m · **67 %** | lift |
-| Joint 2 | 13.3 / 45 N·m · 30 % | 7.6 / 15 N·m · 51 % | lift |
-| Joint 3 | 0.6 / 12 N·m · 5 % | 0.2 / 4 N·m · 4 % | transfer |
+| Joint 1 | 31.7 / 90 N·m · **35 %** | 20.1 / 30 N·m · **67 %** | lift |
+| Joint 2 | 11.8 / 45 N·m · 26 % | 7.6 / 15 N·m · 50 % | lift |
+| Joint 3 | 0.5 / 12 N·m · 5 % | 0.2 / 4 N·m · 4 % | transfer |
 
 | Step | Move | Time (full speed) | Closest approach |
 |---|---|---|---|
-| down to pick / lift | MoveL | 0.42 s each | 75 mm (gripper to the conveyor) |
-| transfer / return | MoveJ | 1.12 s each | 105 mm |
-| down to place / up from place | MoveL | 0.36 s each | 75 mm (gripper to the fixture) |
+| down to pick / lift | MoveL | 0.56 s each | 75 mm (gripper to the conveyor) |
+| transfer / return | MoveJ | 1.17 s each | 105 mm |
+| down to place / up from place | MoveL | 0.47 s each | 75 mm (gripper to the fixture) |
 | grip / release | hold | 0.30 s each | |
 
-- **Cycle:** fastest 4.39 s (moves 3.79 s + gripper 0.60 s); at the 5 s takt it runs at 86 % speed, 720 parts/h. The waist's quarter turn (1.1 s each way) is the longest step: here the motion limits set the pace, not the torques.
-- **Why two ratings per joint:** a motor has a **peak** rating (what the drive can deliver at any instant) and a **continuous** rating (what it can keep up without overheating), and servo drives typically allow about 3× the continuous torque for short peaks. The peak torque is judged against the first; the RMS torque, the steady torque that heats the motor as much as the cycle does, against the second. The shoulder here is comfortable on peaks (39 %) but at 67 % of its continuous rating: heat is the tighter margin. A motor can pass on peak and still overheat over a shift.
-- **Heaviest part that keeps the takt:** 4.3 kg. At 5 s, time runs out first: heavier, the joints reach 90 % of their peak rating, the moves slow down, and the cycle takes longer than 5 s. At an 8 s takt (`--takt 8`) there's time to spare, and the limit becomes heat: 7.6 kg, where the shoulder's RMS reaches its 30 N·m continuous rating.
+- **Cycle:** fastest 5.00 s (moves 4.40 s + gripper 0.60 s); at the 5.5 s takt it runs at 90 % speed, 655 parts/h. The waist's quarter turn (1.2 s each way) is the longest step: here the motion limits set the pace, not the torques.
+- **What smooth motion costs:** bang-bang, the moves would take 3.79 s; ramping every acceleration switch to keep the jerk limits adds 0.61 s a cycle, about 0.1 s a move (the short station moves pay the most, since they flip straight from full acceleration to full braking). That is why the takt is 5.5 s: at 5 s the cycle would need 100 % speed, with no margin at all.
+- **Why two ratings per joint:** a motor has a **peak** rating (what the drive can deliver at any instant) and a **continuous** rating (what it can keep up without overheating), and servo drives typically allow about 3× the continuous torque for short peaks. The peak torque is judged against the first; the RMS torque, the steady torque that heats the motor as much as the cycle does, against the second. The shoulder here is comfortable on peaks (35 %) but at 67 % of its continuous rating: heat is the tighter margin. A motor can pass on peak and still overheat over a shift.
+- **Heaviest part that keeps the takt:** 4.1 kg. At 5.5 s, time runs out first: heavier, the joints reach 90 % of their peak rating, the moves slow down, and the cycle takes longer than 5.5 s. At an 8 s takt (`--takt 8`) there's time to spare, and the limit becomes heat: 7.8 kg, where the shoulder's RMS reaches its 30 N·m continuous rating.
 
 In the app, the **Work cell** card (or `--cell`) builds the cell and runs it continuously in Dynamic mode, so the gauges show the live loads; a test checks they match the report's peak within 2 %. **Cycle stop** finishes the part in hand; **Stop** stops at once.
 
@@ -247,7 +248,9 @@ A pick-up is a short plan of sub-goals: **approach → grasp → lift → carry*
 1. **Backward:** from "stopped at the end", it finds at each of 100 points the range of speeds from which the end can still be reached without breaking a limit. Each range is a two-variable linear program.
 2. **Forward:** from rest, it takes the hardest acceleration that keeps the next speed inside its range. That means speeding up as hard as allowed and braking as late as possible, which is what makes it the fastest.
 
-It replaced trying the usual minimum-jerk move at 1×, 1.5×, 2× and 3× its time. A test finds the shortest minimum-jerk move that keeps the same limits, by bisection, and the optimal timing beats it. The trade-off: the optimal timing switches acceleration abruptly (bang-bang), where minimum-jerk is smooth. Moves not holding anything stay minimum-jerk.
+It replaced trying the usual minimum-jerk move at 1×, 1.5×, 2× and 3× its time. A test finds the shortest minimum-jerk move that keeps the same limits, by bisection, and the optimal timing beats it. Moves not holding anything stay minimum-jerk.
+
+**Jerk-limited moves.** The time-optimal timing is bang-bang: it switches from full acceleration to full braking in an instant. Jerk (how fast the acceleration changes) is then unbounded: every switch is a knock through the gearboxes and a shake of the part. Real controllers smooth this out (Fanuc's ACC2, KUKA's jerk limits), and so does this (`jerk_limited_path`). The timing *s(t)* is averaged over a short sliding window. Each abrupt switch becomes a ramp the window long, so jerk is at most (the jump) / (the window), and the move takes one window longer. Each joint may reach full acceleration in 50 ms (200 rad/s³ for the arm joints). The window is the shortest that keeps every joint within that, found in a step or two since jerk falls about as 1/window. Averaging keeps any speed or acceleration limit that is the same all along a straight move. On curved paths (MoveL), or where a joint's torque sets the pace, the averaged accelerations are taken slightly away from where they were allowed. So the result is checked against every limit again, densely, and if it oversteps one, the fastest timing is slowed a few percent (as an override would) and smoothed again. Tests check the jerk, torques, speeds and accelerations from the timing as played, independently of that check.
 
 ---
 
@@ -375,7 +378,7 @@ Only the commands are recorded, no camera images. `--record-dir DIR` records som
 | **Qt WebSockets** | the bridge that lets outside programs (the webcam control) drive the robot |
 | **Qt MQTT · Mosquitto · MQTT.js** | telemetry to the plant: joint loads, alarms, state and cycle reports, and the live dashboard |
 | **nlohmann/json** | robot configs and network weights |
-| **GoogleTest · unittest** | 465 unit and integration tests (C++ and Python) |
+| **GoogleTest · unittest** | 472 unit and integration tests (C++ and Python) |
 | **CMake** | build (with `qt_add_qml_module`) |
 
 ---
@@ -441,7 +444,7 @@ ctest --test-dir build
 
 GitHub Actions runs them on every push to `main` and every pull request: the core and its tests on Linux without Qt, and everything on macOS with Homebrew's Qt (`.github/workflows/ci.yml`).
 
-465 tests (402 C++ in 30 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing, linear (MoveL) paths, clearance checks, work-cell cycles, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, the MQTT telemetry messages (topics, alarms and their hysteresis, cycle peak and RMS), starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
+472 tests (402 C++ in 30 suites, 62 Python) cover every physics module (kinematics, kinematic trees, statics, dynamics, trajectories, time-optimal timing and jerk limiting, linear (MoveL) paths, clearance checks, work-cell cycles, inverse kinematics, payload capacity, grasp and reach planning, the arm-only reach and left-right mirroring, intent guessing, the neural-network surrogates, config parsing). They also cover the application layer, including whole pick-and-place sequences stepped in simulated time with both the hand and the gripper, for every object type, and QML loading the C++ module. The webcam path is covered too: grab and release with either hand, the hand that moved last steering the body, the assist (guessing, switching mid-gesture, pulling a near miss onto the object, finishing and cancelling a grab), session recording, the MQTT telemetry messages (topics, alarms and their hysteresis, cycle peak and RMS), starting the webcam program from the app, the bridge (including a real local WebSocket connection), hand tilt and twist, and the Python retargeting, steady waist, hand twist, grip and its gate, holding still while grabbing, filter, zoomed-in hand search and control rules.
 
 ## Retraining the neural network
 

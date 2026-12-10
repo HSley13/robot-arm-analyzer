@@ -37,7 +37,7 @@ namespace robotarm {
 // gripper comes down onto the part, and leaves, along a straight vertical
 // line (a linear move, MoveL - gripper_line_path) from a point above it;
 // between the stations the arm takes a joint move (MoveJ, the fastest way
-// round). Every move is timed by time_optimal_path, and checked all the
+// round). Every move is timed by jerk_limited_path, and checked all the
 // way along for clearance from both stations and the floor
 // (path_clearance). The cycle then runs at a speed override (as a real
 // robot controller's: every move's timing stretched by 1/override, the
@@ -98,6 +98,7 @@ struct CycleStep {
   bool linear = false;
   PathClearance clearance;
   PathTiming timing;
+  double time_optimal_seconds = 0.0; // the move without its jerk limits
   double hold_seconds = 0.0;
   bool grips = false;    // the part is taken at the end of this step
   bool releases = false; // and let go of at the end of this one
@@ -108,8 +109,9 @@ struct CycleStep {
 //   -> up from place -> return.
 // The moves at the stations are linear (straight up and down) where the
 // arm allows it - a three-joint planar arm - and joint moves otherwise.
-// Every move as fast as time_optimal_path allows (under `load_limit` of
-// each joint's torque limit, within the motion limits). ok false, and
+// Every move as fast as jerk_limited_path allows (under `load_limit` of
+// each joint's torque limit, within the motion limits, jerk included -
+// time-optimal, then ramped). ok false, and
 // `reason` says why, if a station is out of reach, a move impossible, or
 // one would bring the arm closer than the cell's clearance to a station or
 // the floor (or put the part into one).
@@ -118,6 +120,8 @@ struct CyclePlan {
   std::string reason;
   std::vector<CycleStep> steps;
   double move_seconds = 0.0; // the moves at full speed
+  // The same without jerk limits: what the ramps cost is the difference.
+  double time_optimal_move_seconds = 0.0;
   double hold_seconds = 0.0; // the gripper's dwells
 
   // The fastest cycle: full speed, plus the dwells.
@@ -178,9 +182,13 @@ std::string cycle_limit(const ArmConfig &config, const BodyGeometry &body, const
 // The heaviest part (kg, to within `tolerance`) the arm can cycle within
 // `cycle_seconds` - every joint under `load_limit` of its peak rating at
 // every instant, and its RMS within its continuous rating (cycle_limit) -
-// 0 if not even an empty gripper can. Searches 0..max_kg.
+// 0 if none can. Searches 0..max_kg: up in `step`s to the first part too
+// heavy after one that isn't, then halving that step - the cycle time
+// isn't monotonic in the payload (each payload gets its own least-loaded
+// poses: an empty gripper's can be slower than a light part's), so a
+// plain bisection from 0 could stop at the wrong end.
 double max_payload_for_cycle_time(const ArmConfig &config, const BodyGeometry &body, const WorkCell &cell,
                                   double cycle_seconds, const MotionLimits &limits = {}, double load_limit = 0.9,
-                                  double max_kg = 30.0, double tolerance = 0.05);
+                                  double max_kg = 30.0, double tolerance = 0.05, double step = 0.5);
 
 } // namespace robotarm

@@ -210,6 +210,11 @@ struct MotionLimits {
   double joint_acceleration = 10.0;           // rad/s^2
   double roll_speed = 3.5;                    // rad/s (~200 deg/s), a forearm twisting
   double roll_acceleration = 20.0;            // rad/s^2
+  // How fast each may change its acceleration (jerk) - full acceleration
+  // in 50 ms. Only jerk_limited_* moves keep to it; 0 = no limit.
+  BodyRates body_jerk{120.0, 40.0, 100.0}; // rad/s^3, m/s^3, rad/s^3
+  double joint_jerk = 200.0;               // rad/s^3
+  double roll_jerk = 400.0;                // rad/s^3
 };
 
 // A move's fastest timing, or why there is none.
@@ -219,6 +224,10 @@ struct TimedMove {
   // ok: the move's loads along that timing. !ok: the worst joint's load
   // holding still somewhere on the way - what makes it impossible.
   MoveLoads loads;
+  // How long the time-optimal timing takes - the same as the timing's
+  // duration, unless jerk-limited (then the smoothing's cost is the
+  // difference).
+  double time_optimal_seconds = 0.0;
 };
 
 // The fastest way to make a move from `from` to `to` - every degree of
@@ -238,6 +247,13 @@ struct TimedMove {
 // one only as fast as the joints can carry it - instead of trying a few
 // fixed slow-downs of one profile.
 TimedMove time_optimal_move(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from,
+                            const BodyPose &to, double payload_mass, double shoulder_lateral,
+                            const MotionLimits &limits, double load_limit, bool mirrored = false,
+                            int segments = 100);
+
+// time_optimal_move with every degree of freedom also within its jerk
+// limit (see jerk_limited_path) - how the robot's moves are played.
+TimedMove jerk_limited_move(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from,
                             const BodyPose &to, double payload_mass, double shoulder_lateral,
                             const MotionLimits &limits, double load_limit, bool mirrored = false,
                             int segments = 100);

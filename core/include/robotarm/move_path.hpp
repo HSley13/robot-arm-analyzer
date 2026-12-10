@@ -115,4 +115,19 @@ TimedMove time_optimal_path(const ArmConfig &config, const BodyGeometry &body, c
                             double payload_mass, double shoulder_lateral, const MotionLimits &limits,
                             double load_limit, bool mirrored = false);
 
+// The same, also keeping every degree of freedom within its jerk limit
+// (MotionLimits): the time-optimal timing smoothed (time_optimal.hpp) over
+// the shortest window that brings the worst jerk within its limit - each
+// switch of the bang-bang timing becomes a ramp, the move about a window
+// longer. Averaging keeps any limit that is the same all along a straight
+// path; where the path curves, or a joint's torque decides, the ramps can
+// overstep one, so the result is checked against all of them and, if it
+// does, the fastest timing slowed a few percent (as an override would)
+// and smoothed again until it keeps them. The loads are the smoothed
+// move's. With no jerk limit (or none the fastest move breaks): just
+// time_optimal_path.
+TimedMove jerk_limited_path(const ArmConfig &config, const BodyGeometry &body, const MovePath &path,
+                            double payload_mass, double shoulder_lateral, const MotionLimits &limits,
+                            double load_limit, bool mirrored = false);
+
 } // namespace robotarm
