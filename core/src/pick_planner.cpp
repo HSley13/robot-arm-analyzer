@@ -210,6 +210,13 @@ TimedMove time_optimal_move(const ArmConfig &config, const BodyGeometry &body, c
                            load_limit, mirrored);
 }
 
+TimedMove jerk_limited_move(const ArmConfig &config, const BodyGeometry &body, const BodyPose &from,
+                            const BodyPose &to, double payload_mass, double shoulder_lateral,
+                            const MotionLimits &limits, double load_limit, bool mirrored, int segments) {
+  return jerk_limited_path(config, body, straight_path(from, to, segments), payload_mass, shoulder_lateral, limits,
+                           load_limit, mirrored);
+}
+
 namespace {
 
 std::vector<JointLimit> limits_of(const ArmConfig &config) {

@@ -148,3 +148,117 @@ TEST(GripperLine, ItsFastestTimingKeepsEveryLimitAlongTheCurve) {
     }
   }
 }
+
+namespace {
+
+// Each arm joint's acceleration at time t of a timing along a path.
+std::vector<double> joint_accelerations(const MovePath &path, const robotarm::PathTiming &timing, double t) {
+  const robotarm::PathState state = robotarm::sample(timing, t);
+  const PathPoint point = path.at(state.s);
+  std::vector<double> result;
+  for (size_t j = 0; j < point.arm_velocity.size(); j++) {
+    result.push_back(point.arm_velocity[j] * state.dds + point.arm_acceleration[j] * state.ds * state.ds);
+  }
+  return result;
+}
+
+// The largest |change of a joint's acceleration| / second over any 10 ms.
+double worst_jerk(const MovePath &path, const robotarm::PathTiming &timing) {
+  constexpr double kSpan = 0.01;
+  double worst = 0.0;
+  for (double t = -kSpan; t < timing.duration() + kSpan; t += 0.001) {
+    const std::vector<double> before = joint_accelerations(path, timing, t);
+    const std::vector<double> after = joint_accelerations(path, timing, t + kSpan);
+    for (size_t j = 0; j < before.size(); j++) {
+      worst = std::max(worst, std::abs(after[j] - before[j]) / kSpan);
+    }
+  }
+  return worst;
+}
+
+} // namespace
+
+TEST(JerkLimited, RampsWhereTheFastestMoveSwitchesAndKeepsEveryOtherLimit) {
+  // The 4 kg lowering above: the fastest timing's accelerations jump
+  // (bang-bang); jerk-limited, every joint's ramps within its jerk limit,
+  // a little slower, every other limit still kept - curvature and all.
+  const ArmConfig config = warehouse_arm();
+  const BodyPose above = over(config, {0.55, 1.20, 0.45});
+  const Eigen::Vector3d target = grip(config, above) - Eigen::Vector3d(0.0, 0.20, 0.0);
+  const std::optional<MovePath> line = robotarm::gripper_line_path(config, BodyGeometry(), above, target, kDown, kReach);
+  ASSERT_TRUE(line.has_value());
+  const robotarm::MotionLimits limits;
+  const double lateral = BodyGeometry().shoulder_lateral;
+  const robotarm::TimedMove fast = robotarm::time_optimal_path(config, BodyGeometry(), *line, 4.0, lateral, limits, 0.9);
+  const robotarm::TimedMove smooth = robotarm::jerk_limited_path(config, BodyGeometry(), *line, 4.0, lateral, limits, 0.9);
+  ASSERT_TRUE(fast.ok);
+  ASSERT_TRUE(smooth.ok);
+
+  EXPECT_GT(worst_jerk(*line, fast.timing), 3.0 * limits.joint_jerk);
+  EXPECT_LE(worst_jerk(*line, smooth.timing), limits.joint_jerk * 1.03);
+  EXPECT_GT(smooth.timing.duration(), fast.timing.duration());
+  EXPECT_LT(smooth.timing.duration(), fast.timing.duration() + 0.15);
+
+  const robotarm::PathDynamics dynamics(config, BodyGeometry(), *line, 4.0, lateral);
+  for (int i = 0; i <= 2000; i++) {
+    const robotarm::PathState state = robotarm::sample(smooth.timing, smooth.timing.duration() * i / 2000.0);
+    const PathPoint point = line->at(state.s);
+    const Eigen::VectorXd tau = dynamics.torques(state.s, state.ds, state.dds);
+    for (size_t j = 0; j < 3; j++) {
+      EXPECT_LE(std::abs(tau(static_cast<Eigen::Index>(j))), 0.9 * config.joints[j].torque_limit + 0.05);
+      EXPECT_LE(std::abs(point.arm_velocity[j] * state.ds), limits.joint_speed * 1.01);
+      EXPECT_LE(std::abs(point.arm_velocity[j] * state.dds + point.arm_acceleration[j] * state.ds * state.ds),
+                limits.joint_acceleration * 1.05);
+    }
+  }
+  EXPECT_LE(smooth.loads.peak_load_ratio, 0.9 + 1e-3);
+  EXPECT_EQ(robotarm::sample(smooth.timing, smooth.timing.duration()).s, 1.0);
+}
+
+TEST(JerkLimited, ATorqueBoundMoveStillKeepsItsTorques) {
+  // Lifting 9 kg from low in front to chest height, crouched to standing:
+  // the joints' torques, not the motion limits, set the fastest timing's
+  // pace (it rides 90 %). Ramped, the accelerations are averages taken a
+  // little way along the path from where they were allowed - checked
+  // densely here, the torques still keep under 90 %.
+  const ArmConfig config = robotarm::load_arm_config(std::string(PROJECT_ROOT_DIR) + "/config/humanoid_arm.json");
+  BodyPose from;
+  from.hip_height = 0.55;
+  from.hip_bend = 0.5;
+  from.arm = {-0.9, 0.3, 0.2};
+  BodyPose to = from;
+  to.yaw = 0.4;
+  to.hip_height = 0.85;
+  to.hip_bend = 0.1;
+  to.arm = {-0.2, 1.1, -0.3};
+  const double lateral = BodyGeometry().shoulder_lateral;
+  const robotarm::MotionLimits limits;
+  const robotarm::TimedMove fast =
+      robotarm::time_optimal_move(config, BodyGeometry(), from, to, 9.0, lateral, limits, 0.9);
+  const robotarm::TimedMove smooth =
+      robotarm::jerk_limited_move(config, BodyGeometry(), from, to, 9.0, lateral, limits, 0.9);
+  ASSERT_TRUE(fast.ok);
+  ASSERT_TRUE(smooth.ok);
+  EXPECT_NEAR(fast.loads.peak_load_ratio, 0.9, 1e-6);
+  const MovePath path = robotarm::straight_path(from, to);
+  EXPECT_LE(worst_jerk(path, smooth.timing), limits.joint_jerk * 1.03);
+  const robotarm::MoveLoads loads =
+      robotarm::check_move_loads(config, BodyGeometry(), from, to, smooth.timing, 9.0, lateral, false, 4000);
+  EXPECT_LE(loads.peak_load_ratio, 0.9 + 2e-3);
+  EXPECT_GT(smooth.timing.duration(), fast.timing.duration());
+  EXPECT_LT(smooth.timing.duration(), 1.5 * fast.timing.duration());
+}
+
+TEST(JerkLimited, WithoutAJerkLimitItIsTheFastestMove) {
+  const ArmConfig config = warehouse_arm();
+  const BodyPose from = over(config, {0.55, 1.10, 0.45});
+  const BodyPose to = over(config, {0.50, 1.00, -0.45});
+  robotarm::MotionLimits limits;
+  limits.body_jerk = {0.0, 0.0, 0.0};
+  limits.joint_jerk = 0.0;
+  limits.roll_jerk = 0.0;
+  const double lateral = BodyGeometry().shoulder_lateral;
+  const robotarm::TimedMove fast = robotarm::time_optimal_move(config, BodyGeometry(), from, to, 2.0, lateral, limits, 0.9);
+  const robotarm::TimedMove same = robotarm::jerk_limited_move(config, BodyGeometry(), from, to, 2.0, lateral, limits, 0.9);
+  EXPECT_EQ(same.timing.times, fast.timing.times);
+}
