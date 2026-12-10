@@ -208,7 +208,7 @@ CyclePlan plan_work_cycle(const ArmConfig &config, const BodyGeometry &body, con
     step.to = step.path.end();
     step.payload_kg = mass;
     const TimedMove timed =
-        time_optimal_path(config, body, step.path, mass, body.shoulder_lateral, limits, load_limit);
+        jerk_limited_path(config, body, step.path, mass, body.shoulder_lateral, limits, load_limit);
     step.clearance = path_clearance(config, body, step.path, obstacles, mass > 0.0 ? &part : nullptr, shape);
     char reason[200] = "";
     if (!timed.ok) {
@@ -227,7 +227,9 @@ CyclePlan plan_work_cycle(const ArmConfig &config, const BodyGeometry &body, con
       plan.reason = reason;
     }
     step.timing = timed.timing;
+    step.time_optimal_seconds = timed.time_optimal_seconds;
     plan.move_seconds += timed.timing.duration();
+    plan.time_optimal_move_seconds += timed.time_optimal_seconds;
     plan.steps.push_back(step);
   };
   auto hold = [&](const std::string &name, const BodyPose &at, double seconds, double mass) {

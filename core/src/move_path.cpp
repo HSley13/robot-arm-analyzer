@@ -389,6 +389,7 @@ TimedMove solve(const ArmConfig &config, const MovePath &path, const PathProblem
   // The loads along it come free: each segment's torques at its two ends,
   // with the sddot it uses and the sdot^2 there.
   const PathTiming &timing = result.timing;
+  result.time_optimal_seconds = timing.duration();
   for (size_t k = 0; k + 1 < path.grid().size(); k++) {
     for (const size_t end : {k, k + 1}) {
       note_loads(config, problem.a[end] * timing.u[k] + problem.b[end] * timing.x[end] + problem.c[end],
@@ -516,6 +517,7 @@ TimedMove jerk_limited_path(const ArmConfig &config, const BodyGeometry &body, c
         best.ok = use.motion <= motion_cap && use.loads.peak_load_ratio <= load_cap;
         best.timing = candidate;
         best.loads = use.loads;
+        best.time_optimal_seconds = fast.time_optimal_seconds;
       }
       const double next = window * std::max(use.jerk, 0.25) * 1.01;
       if (std::abs(next - window) < 1e-4) {

@@ -224,6 +224,10 @@ struct TimedMove {
   // ok: the move's loads along that timing. !ok: the worst joint's load
   // holding still somewhere on the way - what makes it impossible.
   MoveLoads loads;
+  // How long the time-optimal timing takes - the same as the timing's
+  // duration, unless jerk-limited (then the smoothing's cost is the
+  // difference).
+  double time_optimal_seconds = 0.0;
 };
 
 // The fastest way to make a move from `from` to `to` - every degree of
