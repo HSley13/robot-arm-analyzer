@@ -451,7 +451,7 @@ private:
   double stepDuration(const BodyPose &from, const BodyPose &to) const;
   // The fastest timing of a move holding `mass` that keeps every joint
   // under kMoveLoadLimit all the way along, and every degree of freedom
-  // within its top speed and acceleration (time_optimal_move). Empty if no
+  // within its top speed, acceleration and jerk (jerk_limited_move). Empty if no
   // timing can - a pose on the way is too heavy to hold at all - with
   // `reason` naming the joint.
   std::optional<PathTiming> heldMoveTiming(const BodyPose &from, const BodyPose &to, double mass,
