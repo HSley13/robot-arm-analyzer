@@ -148,6 +148,25 @@ TEST(WorkCycle, TheHeaviestPartIsTheEdgeOfKeepingUp) {
   EXPECT_NE(past.find("over the 5.00 s takt"), std::string::npos) << past;
 }
 
+TEST(WorkCycle, AnEmptyGripperBeingSlowerDoesntHideTheHeaviestPart) {
+  // Each payload gets its own least-loaded poses, and with nothing in the
+  // gripper they make a slower cycle than a 2 kg part's: at a takt between
+  // the two the empty gripper can't keep up, the part can - and the search
+  // still finds how much heavier it could be.
+  const ArmConfig config = warehouse_arm();
+  const WorkCell cell = shipped_cell();
+  const double empty = robotarm::plan_work_cycle(config, BodyGeometry(), cell, 0.0).fastest_seconds();
+  const double part = robotarm::plan_work_cycle(config, BodyGeometry(), cell, 2.0).fastest_seconds();
+  ASSERT_GT(empty, part + 0.05);
+  const double takt = 0.5 * (empty + part);
+  ASSERT_NE(robotarm::cycle_limit(config, BodyGeometry(), cell, 0.0, takt), "");
+  ASSERT_EQ(robotarm::cycle_limit(config, BodyGeometry(), cell, 2.0, takt), "");
+  const double heaviest = robotarm::max_payload_for_cycle_time(config, BodyGeometry(), cell, takt);
+  EXPECT_GE(heaviest, 2.0);
+  EXPECT_EQ(robotarm::cycle_limit(config, BodyGeometry(), cell, heaviest, takt), "");
+  EXPECT_NE(robotarm::cycle_limit(config, BodyGeometry(), cell, heaviest + 0.1, takt), "");
+}
+
 TEST(WorkCycle, AtASlowerTaktTheMotorsHeatIsTheLimit) {
   // At 8 s a cycle there's time to spare - what stops a heavier part is
   // the shoulder's RMS torque reaching its continuous rating, though its

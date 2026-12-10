@@ -365,16 +365,25 @@ std::string cycle_limit(const ArmConfig &config, const BodyGeometry &body, const
 
 double max_payload_for_cycle_time(const ArmConfig &config, const BodyGeometry &body, const WorkCell &cell,
                                   double seconds, const MotionLimits &limits, double load_limit, double max_kg,
-                                  double tolerance) {
+                                  double tolerance, double step) {
   auto keeps_up = [&](double kg) { return cycle_limit(config, body, cell, kg, seconds, limits, load_limit).empty(); };
-  if (!keeps_up(0.0)) {
+  double light = -1.0; // the heaviest that keeps up so far
+  double heavy = max_kg;
+  bool stopped = false;
+  for (double kg = 0.0; kg <= max_kg && !stopped; kg += step) {
+    if (keeps_up(kg)) {
+      light = kg;
+    } else if (light >= 0.0) {
+      heavy = kg;
+      stopped = true;
+    }
+  }
+  if (light < 0.0) {
     return 0.0;
   }
-  if (keeps_up(max_kg)) {
+  if (!stopped && keeps_up(max_kg)) {
     return max_kg;
   }
-  double light = 0.0;
-  double heavy = max_kg;
   while (heavy - light > tolerance) {
     const double mid = 0.5 * (light + heavy);
     (keeps_up(mid) ? light : heavy) = mid;

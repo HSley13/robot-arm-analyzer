@@ -178,9 +178,13 @@ std::string cycle_limit(const ArmConfig &config, const BodyGeometry &body, const
 // The heaviest part (kg, to within `tolerance`) the arm can cycle within
 // `cycle_seconds` - every joint under `load_limit` of its peak rating at
 // every instant, and its RMS within its continuous rating (cycle_limit) -
-// 0 if not even an empty gripper can. Searches 0..max_kg.
+// 0 if none can. Searches 0..max_kg: up in `step`s to the first part too
+// heavy after one that isn't, then halving that step - the cycle time
+// isn't monotonic in the payload (each payload gets its own least-loaded
+// poses: an empty gripper's can be slower than a light part's), so a
+// plain bisection from 0 could stop at the wrong end.
 double max_payload_for_cycle_time(const ArmConfig &config, const BodyGeometry &body, const WorkCell &cell,
                                   double cycle_seconds, const MotionLimits &limits = {}, double load_limit = 0.9,
-                                  double max_kg = 30.0, double tolerance = 0.05);
+                                  double max_kg = 30.0, double tolerance = 0.05, double step = 0.5);
 
 } // namespace robotarm
